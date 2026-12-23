@@ -17,7 +17,7 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -34,6 +34,7 @@ use gpui::{
 use rust_i18n::t;
 
 use super::filters::PanelGeometry;
+use super::search::Run;
 use super::search_select::Fresh;
 use super::{Explorer, ExplorerEvent};
 use crate::a11y::A11yExt as _;
@@ -224,16 +225,20 @@ pub(crate) enum Scope {
     #[default]
     Here,
     Subfolders,
+    /// The folders below the one shown and this PC, in one list: the folder's own hits first, the
+    /// rest of the PC under them (Listary, [`arke_core::sections`]).
+    Both,
     Computer,
 }
 
 impl Scope {
-    const ALL: [Self; 3] = [Self::Here, Self::Subfolders, Self::Computer];
+    const ALL: [Self; 4] = [Self::Here, Self::Subfolders, Self::Both, Self::Computer];
 
     pub(crate) fn label(self) -> Cow<'static, str> {
         match self {
             Self::Here => t!("scope.here"),
             Self::Subfolders => t!("scope.subfolders"),
+            Self::Both => t!("scope.both"),
             Self::Computer => t!("scope.computer"),
         }
     }
@@ -242,6 +247,7 @@ impl Scope {
         match self {
             Self::Here => Icon::Folder,
             Self::Subfolders => Icon::Subfolders,
+            Self::Both => Icon::Search,
             Self::Computer => Icon::Drive,
         }
     }
@@ -290,6 +296,8 @@ fn to_results(found: Found, generation: arke_core::service::Gen) -> SearchResult
         contents: false,
         read: 0,
         similar,
+        similar_here: similar,
+        here: 0,
     }
 }
 
@@ -372,10 +380,11 @@ impl Explorer {
 
     /// The scope searched right now: `Here` while a chosen scope waits for something to search.
     pub(crate) const fn active_scope(&self) -> Scope {
-        match (self.search.mode, self.search.global) {
+        match (self.search.mode, self.search.run) {
             (false, _) => Scope::Here,
-            (true, false) => Scope::Subfolders,
-            (true, true) => Scope::Computer,
+            (true, Run::Subfolders) => Scope::Subfolders,
+            (true, Run::Both) => Scope::Both,
+            (true, Run::Computer) => Scope::Computer,
         }
     }
 
@@ -407,20 +416,30 @@ impl Explorer {
             }
             return;
         }
-        let global = scope == Scope::Computer;
+        let run = match scope {
+            Scope::Here | Scope::Subfolders => Run::Subfolders,
+            Scope::Both => Run::Both,
+            Scope::Computer => Run::Computer,
+        };
         // Similar results open (or shown because nothing matched as typed) in one scope stay
         // closed in another until asked for there.
         self.similar.close();
-        if self.search.mode && global != self.search.global {
-            // Subfolders <-> this PC: old results can't stay.
-            self.search.service.stop();
-            self.search.root = None;
+        if self.search.mode && run != self.search.run {
+            // What the new scope doesn't run can't stay on screen.
+            if !run.subfolders() {
+                self.search.service.stop();
+                self.search.root = None;
+            }
+            if !run.computer() {
+                self.pc_query.close();
+            }
+            self.search.here = None;
+            self.search.elsewhere = None;
             self.search.results = None;
             self.search.cursor = None;
             self.reset_search_pick();
-            self.pc_query.close();
         }
-        self.search.global = global;
+        self.search.run = run;
         if scope == Scope::Here {
             self.set_search_mode(false, cx);
         } else if self.search.mode {
@@ -764,14 +783,18 @@ impl Explorer {
         let global = GlobalSearch::global(cx).filter(|_| !query.is_empty());
         let on = global.as_ref().is_some_and(|g| g.read(cx).enabled());
         let best = iq::BestBy::from(self.search.sort);
+        // The folder shown ranks its own items first, in every scope that queries the index.
+        let here = self.current_path().map(Path::to_path_buf);
         let search = global.filter(|_| on).and_then(|g| {
             g.read(cx)
-                .search(query, MAX_COMPUTER_HITS, similar, best, cx)
+                .search(query, MAX_COMPUTER_HITS, similar, best, here, cx)
         });
         let Some(search) = search else {
             // The index is being started again: what it found stays until it can be asked.
             if ask == Ask::Typed || !on {
-                self.search.results = None;
+                if !self.search.run.both() {
+                    self.search.results = None;
+                }
                 self.search.cursor = None;
                 self.reset_search_pick();
                 cx.notify();
@@ -783,23 +806,29 @@ impl Explorer {
         self.pc_query.task = Some(cx.spawn(async move |this, cx| {
             let found = search.await;
             let _ = this.update(cx, |this, cx| {
-                if this.pc_query.serial != serial {
+                if this.pc_query.serial != serial || !this.search.run.computer() {
                     return;
                 }
                 this.pc_query.task = None;
-                if this.active_scope() != Scope::Computer {
-                    return;
-                }
                 let full = |hits: usize| hits >= MAX_COMPUTER_HITS;
                 this.pc_query.full = (
                     full(found.exact.len()),
                     full(found.similar.as_ref().map_or(0, Vec::len)),
                 );
-                let results = to_results(found, this.search.service.current_gen());
+                let results = this.without_gone(to_results(found, this.search.service.current_gen()));
                 let why = match ask {
                     Ask::Typed => Fresh::Query,
                     Ask::Changed => Fresh::Changed,
                 };
+                if this.search.run.both() {
+                    // One of the two: the list follows once both are in (or the other is
+                    // already).
+                    this.search.elsewhere = Some(results);
+                    this.merge_sections(why, cx);
+                    this.pc_sorted(cx);
+                    this.ask_again_if_due(cx);
+                    return;
+                }
                 if this.show_search_results(results, why) {
                     cx.notify();
                 }
@@ -841,7 +870,7 @@ impl Explorer {
     /// Asks "this PC" again if something it may list changed since it was asked last. Not while it
     /// is still being asked or out of sight: then once that ends.
     fn ask_again_if_due(&mut self, cx: &mut Context<Self>) {
-        if self.active_scope() == Scope::Computer && self.pc_query.should_ask() {
+        if self.search.run.computer() && self.pc_query.should_ask() {
             self.query_pc(Ask::Changed, cx);
         }
     }
@@ -937,9 +966,11 @@ impl Explorer {
             return;
         };
         self.pc_query.watch = Some(cx.observe(&global, |this: &mut Self, _, cx| {
-            if this.active_scope() == Scope::Computer {
-                cx.notify();
+            // Both queries the index too: a rebuilt index answers for its half of the list.
+            if !this.search.run.computer() {
+                return;
             }
+            cx.notify();
         }));
     }
 
@@ -1102,7 +1133,8 @@ impl Explorer {
                 ),
                 (Scope::Here, "narrow-here", t!("scope.search_here")),
             ],
-            Scope::Computer => return None,
+            // Both already reaches this PC, and "this folder" alone narrows nothing to widen.
+            Scope::Both | Scope::Computer => return None,
         };
         let mut row = div().mt(theme::s_8()).flex().gap(theme::s_8());
         for (target, id, label) in targets {
@@ -1129,8 +1161,9 @@ impl Explorer {
     pub(super) fn scope_chip_label(&self) -> String {
         let scope = self.scope();
         let folder = match scope {
-            Scope::Here => self.folder_label(),
             Scope::Subfolders => self.search_in_name(),
+            // Both is named as the folder it starts from: its label is a phrase, not a place.
+            Scope::Here | Scope::Both => self.folder_label(),
             Scope::Computer => None,
         };
         folder.unwrap_or_else(|| scope.label().to_string())
@@ -1144,7 +1177,7 @@ impl Explorer {
             return None;
         }
         Some(match self.scope() {
-            Scope::Computer => Scope::Computer.label().into_owned(),
+            Scope::Computer | Scope::Both => self.scope().label().into_owned(),
             Scope::Here | Scope::Subfolders => self
                 .search_in_name()
                 .unwrap_or_else(|| self.folder_title().to_string()),
@@ -1179,7 +1212,7 @@ impl Explorer {
     pub(crate) fn filter_placeholder(&self, locale: &str, short: bool, cx: &App) -> String {
         let name = if short {
             None
-        } else if self.scope() == Scope::Subfolders {
+        } else if matches!(self.scope(), Scope::Subfolders | Scope::Both) {
             self.search_in_name().or_else(|| self.folder_label())
         } else {
             self.folder_label()
@@ -1202,8 +1235,10 @@ impl Explorer {
                     cx,
                 );
             }
-            (Scope::Subfolders, None) => t!("filter.search_placeholder", locale = locale),
-            (Scope::Subfolders, Some(name)) => {
+            (Scope::Subfolders | Scope::Both, None) => {
+                t!("filter.search_placeholder", locale = locale)
+            }
+            (Scope::Subfolders | Scope::Both, Some(name)) => {
                 t!("filter.search_in_placeholder", name = name, locale = locale)
             }
             (Scope::Computer, _) => t!("filter.computer_placeholder", locale = locale),
@@ -1308,6 +1343,7 @@ impl Explorer {
             .id(match scope {
                 Scope::Here => "scope-here",
                 Scope::Subfolders => "scope-subfolders",
+                Scope::Both => "scope-both",
                 Scope::Computer => "scope-computer",
             })
             .a11y_lazy(gpui::Role::RadioButton, || scope.label().to_string())
@@ -1429,6 +1465,8 @@ impl Explorer {
                     || t!("scope.subfolders_hint").to_string(),
                     |name| t!("scope.search_in_hint", name = name).to_string(),
                 ),
+                // No wording of its own: it searches what Subfolders does, and this PC.
+                Scope::Both => t!("scope.subfolders_hint").to_string(),
                 Scope::Computer => {
                     index_status_text(cx).unwrap_or_else(|| t!("scope.computer_off").into_owned())
                 }
@@ -1750,10 +1788,21 @@ mod tests {
             vec![Contents],
         ];
         let here = PanelItem::Scope(Scope::Here);
+        let both = PanelItem::Scope(Scope::Both);
         let computer = PanelItem::Scope(Scope::Computer);
         assert_eq!(
             step(&rows, here, Move::Right),
             Some(PanelItem::Scope(Scope::Subfolders))
+        );
+        assert_eq!(
+            step(&rows, both, Move::Left),
+            Some(PanelItem::Scope(Scope::Subfolders)),
+            "the two searches come between this folder and this PC"
+        );
+        assert_eq!(
+            step(&rows, both, Move::Right),
+            Some(computer),
+            "the folder and this PC in one list come before this PC alone"
         );
         assert_eq!(
             step(&rows, here, Move::Left),
@@ -1766,8 +1815,10 @@ mod tests {
             "stops at the end"
         );
         assert_eq!(step(&rows, here, Move::End), Some(computer));
-        // Down keeps the column; a shorter row takes its last item.
-        assert_eq!(step(&rows, computer, Move::Down), Some(Filter(Facet::Date)));
+        // Down keeps the column; a shorter row takes its last item. The scopes row is as wide as
+        // the filters row, so every scope has a filter under it.
+        assert_eq!(step(&rows, computer, Move::Down), Some(ClearFilters));
+        assert_eq!(step(&rows, both, Move::Down), Some(Filter(Facet::Date)));
         assert_eq!(step(&rows, ClearFilters, Move::Down), Some(Contents));
         assert_eq!(step(&rows, Contents, Move::Down), Some(Contents));
         assert_eq!(step(&rows, Contents, Move::Up), Some(Filter(Facet::Type)));

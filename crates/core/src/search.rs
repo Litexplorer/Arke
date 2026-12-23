@@ -100,9 +100,29 @@ pub struct SearchResults {
     pub contents: bool,
     /// Files whose contents were read so far.
     pub read: u64,
-    /// Hits at the end of `hits` that only match fuzzily, after the exact ones (with
-    /// [`NameMatch::Similar`]; 0 otherwise).
+    /// Hits in `hits` that only match fuzzily, after the exact ones of their block (with
+    /// [`NameMatch::Similar`]; 0 otherwise). A merged list has both searches' fuzzy hits.
     pub similar: usize,
+    /// The fuzzy-only hits among the folder's own `here`: they end its block, while this PC's
+    /// fuzzy hits end its own ([`crate::sections`]). Equal to `similar` when one search ran alone.
+    pub similar_here: usize,
+    /// Hits at the start of `hits` found in the folder shown, when its own search and this PC's were
+    /// merged ([`crate::sections`]); the rest, if any, are this PC's. 0 when one search ran alone.
+    pub here: usize,
+}
+
+impl SearchResults {
+    /// Where the folder's own hits that match as typed end: the fuzzy ones follow them, and this
+    /// PC's block follows those. One search's list is all the folder's own, so this is where its
+    /// exact hits end too.
+    #[must_use]
+    pub fn exact_end(&self) -> usize {
+        if self.here > 0 {
+            self.here.saturating_sub(self.similar_here)
+        } else {
+            self.hits.len().saturating_sub(self.similar_here)
+        }
+    }
 }
 
 /// Receives result snapshots on the coordinator thread.
@@ -700,6 +720,8 @@ fn snapshot(
         contents: a.query.content_needle().is_some(),
         read: p.read.load(Ordering::Relaxed),
         similar,
+        similar_here: similar,
+        here: 0,
     }
 }
 

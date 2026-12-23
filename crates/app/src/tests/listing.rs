@@ -96,12 +96,30 @@ fn keyboard_navigation_typeahead_and_history(cx: &mut TestAppContext) {
         Some("docs")
     );
 
-    // Type to jump to a matching file.
+    // Typing searches instead of jumping to a matching file: the letters go into the search box,
+    // which takes the keys from then on, and the folder and this PC are searched at once.
     cx.simulate_keystrokes("b r");
-    assert_eq!(
-        view.update(cx, |v, _| selected_name(v)).as_deref(),
-        Some("bravo.txt")
-    );
+    view.update(cx, |v, _| {
+        assert!(v.search.mode, "typing in the list searches");
+        assert_eq!(v.query, "br", "both letters went into the box");
+        assert_eq!(v.scope(), crate::explorer::scope::Scope::Both);
+    });
+    wait_until(cx, &view, "the files with br", |v| {
+        final_hits(v) == ["bravo.txt"]
+    });
+    // Esc leaves the search: the folder's own list is back, with every item in it, and the keys
+    // with the list.
+    cx.simulate_keystrokes("escape");
+    view.update_in(cx, |v, window, cx| {
+        let list = gpui::Focusable::focus_handle(v, cx);
+        window.focus(&list, cx);
+    });
+    cx.run_until_parked();
+    view.update(cx, |v, _| {
+        assert!(!v.search.mode, "Esc ends the search");
+        assert!(v.query.is_empty(), "and clears the box");
+        assert_eq!(names(v).len(), 4, "the folder is listed again");
+    });
 
     cx.simulate_keystrokes("home enter");
     wait_until(cx, &view, "enter docs", loaded(r"C:\root\docs"));
@@ -127,9 +145,9 @@ fn keyboard_navigation_typeahead_and_history(cx: &mut TestAppContext) {
     wait_until(cx, &view, "browser forward to root", loaded(r"C:\root"));
 }
 
-/// The list takes text input for input methods; a letter typed without one is still taken once,
-/// by the key, not again as the character Windows makes of it (with "bb" it would cycle on to
-/// bravo.txt).
+/// The list takes text input for input methods. A letter typed without one is still taken once,
+/// by the key and not again as the character Windows makes of it: it lands in the search box
+/// once (with "bb" it would search for "bb"), and the list searches for it.
 #[gpui::test]
 fn a_typed_letter_counts_once(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
@@ -144,14 +162,21 @@ fn a_typed_letter_counts_once(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx, fs, Arc::default(), r"C:\once");
     wait_until(cx, &view, "load", loaded(r"C:\once"));
     cx.simulate_keystrokes("b");
-    assert_eq!(
-        view.update(cx, |v, _| selected_name(v)).as_deref(),
-        Some("beta.txt")
-    );
+    view.update(cx, |v, _| {
+        assert_eq!(v.query, "b", "the letter counts once, not twice");
+        assert!(v.search.mode, "typing in the list searches");
+        assert_eq!(v.scope(), crate::explorer::scope::Scope::Both);
+    });
+    wait_until(cx, &view, "the names with b", |v| {
+        let mut hits = final_hits(v);
+        hits.sort();
+        hits == ["beta.txt", "bravo.txt"]
+    });
 }
 
 /// Space arriving as a character, as remote desktop tools send typed keys: outside a name being
-/// typed it does what the Space key does (Quick Look); inside one it is a letter of the name.
+/// typed it does what the Space key does (Quick Look); inside one it is a letter of what is
+/// typed. Typing in the list now searches, so the name being typed is the search box's.
 #[gpui::test]
 fn a_space_typed_as_a_character_opens_quick_look(cx: &mut TestAppContext) {
     use gpui::EntityInputHandler as _;
@@ -177,19 +202,30 @@ fn a_space_typed_as_a_character_opens_quick_look(cx: &mut TestAppContext) {
     );
     cx.simulate_keystrokes("escape");
     assert!(!view.update(cx, |v, _| v.quick_look.open));
-    // Inside a name being typed it is a letter of the name.
+    // Typing a letter searches, and the box has the keys: the space it gets as a character is a
+    // letter of the query, not the Space key.
     cx.simulate_keystrokes("a");
-    space(cx);
-    cx.simulate_keystrokes("c");
-    assert!(!view.update(cx, |v, _| v.quick_look.open), "no Quick Look");
-    assert_eq!(
-        view.update(cx, |v, _| selected_name(v)).as_deref(),
-        Some("a c.txt")
+    assert!(
+        view.update(cx, |v, _| v.search.mode && v.query == "a"),
+        "the letter went into the box"
     );
+    // The list's own text input takes nothing while the box searches (the box has the keys), so
+    // the character never reaches Quick Look.
+    space(cx);
+    assert!(!view.update(cx, |v, _| v.quick_look.open), "no Quick Look");
+    cx.simulate_input(" c");
+    assert!(!view.update(cx, |v, _| v.quick_look.open), "no Quick Look");
+    view.update(cx, |v, _| {
+        assert_eq!(v.query, "a c", "the space is a letter")
+    });
+    wait_until(cx, &view, "the file with the space", |v| {
+        final_hits(v) == ["a c.txt"]
+    });
 }
 
 /// With an input method (Chinese, Japanese): nothing is selected while it composes, and what it
-/// composes shows in a box under the cursor item; the text it commits selects as typed letters do.
+/// composes shows in a box under the cursor item; the text it commits searches, as typed letters
+/// do.
 #[gpui::test]
 fn an_input_method_selects_on_commit(cx: &mut TestAppContext) {
     use gpui::EntityInputHandler as _;
@@ -237,20 +273,7 @@ fn an_input_method_selects_on_commit(cx: &mut TestAppContext) {
     );
     assert!(shown.left() >= row.left() - gpui::px(1.) && shown.left() <= row.left() + gpui::px(1.));
 
-    // Committed: the type-ahead takes the text, and the box goes.
-    cx.update(|window, cx| {
-        view.update(cx, |v, cx| {
-            v.replace_text_in_range(None, "\u{6587}\u{6863}", window, cx);
-        });
-    });
-    cx.run_until_parked();
-    assert_eq!(
-        view.update(cx, |v, _| selected_name(v)).as_deref(),
-        Some("\u{6587}\u{6863}.txt")
-    );
-    assert!(cx.debug_bounds("list-ime-composition").is_none());
-
-    // Given up (Esc in the input method): nothing selected, nothing left shown.
+    // Given up (Esc in the input method): nothing typed, nothing left shown, the cursor stays.
     cx.update(|window, cx| {
         view.update(cx, |v, cx| {
             v.replace_and_mark_text_in_range(None, "zhao", None, window, cx);
@@ -259,14 +282,36 @@ fn an_input_method_selects_on_commit(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert!(cx.debug_bounds("list-ime-composition").is_none());
+    view.update(cx, |v, _| {
+        assert!(v.query.is_empty(), "nothing was typed");
+        assert!(!v.search.mode, "and nothing is searched");
+    });
     assert_eq!(
         view.update(cx, |v, _| selected_name(v)).as_deref(),
-        Some("\u{6587}\u{6863}.txt")
+        Some("alpha.txt")
     );
+
+    // Composed again and committed: the search box takes the text, and the box goes.
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.replace_and_mark_text_in_range(None, "wendang", None, window, cx);
+            v.replace_text_in_range(None, "\u{6587}\u{6863}", window, cx);
+        });
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("list-ime-composition").is_none());
+    view.update(cx, |v, _| {
+        assert!(v.search.mode, "the committed text searches");
+        assert_eq!(v.query, "\u{6587}\u{6863}");
+        assert_eq!(v.scope(), crate::explorer::scope::Scope::Both);
+    });
+    wait_until(cx, &view, "the committed text found", |v| {
+        final_hits(v) == ["\u{6587}\u{6863}.txt"]
+    });
 }
 
 /// A character the list's keys leave (a letter typed with AltGr, as on a Polish keyboard) comes
-/// to the list's text input, as Windows sends it, and selects by type-ahead.
+/// to the list's text input, as Windows sends it, and searches for it.
 #[gpui::test]
 fn a_character_the_keys_leave_reaches_type_ahead(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
@@ -281,10 +326,13 @@ fn a_character_the_keys_leave_reaches_type_ahead(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx, fs, Arc::default(), r"C:\altgr");
     wait_until(cx, &view, "load", loaded(r"C:\altgr"));
     cx.simulate_keystrokes("ctrl-alt-l->\u{142}");
-    assert_eq!(
-        view.update(cx, |v, _| selected_name(v)).as_deref(),
-        Some("\u{142}\u{f3}d\u{17a}.txt")
-    );
+    view.update(cx, |v, _| {
+        assert_eq!(v.query, "\u{142}", "the character reached the box");
+        assert!(v.search.mode, "and searches");
+    });
+    wait_until(cx, &view, "the name with the letter", |v| {
+        final_hits(v) == ["\u{142}\u{f3}d\u{17a}.txt"]
+    });
 }
 
 /// Typing what no name starts with plays the system's default sound, as in File Explorer (#1693):
@@ -339,7 +387,7 @@ fn sorting_happens_in_background_and_keeps_selection(cx: &mut TestAppContext) {
     );
     let (view, cx) = setup(cx, fs, Arc::default(), r"C:\s");
     wait_until(cx, &view, "load", loaded(r"C:\s"));
-    cx.simulate_keystrokes("a");
+    cx.simulate_keystrokes("down");
     assert_eq!(
         view.update(cx, |v, _| selected_name(v)).as_deref(),
         Some("a.txt")
@@ -1722,7 +1770,7 @@ fn going_back_to_an_ancestor_selects_the_folder_on_the_way(cx: &mut TestAppConte
     assert_eq!(view.update(cx, |e, _| selected_names(e)), vec!["b"]);
 }
 
-/// A folder named by its desktop.ini sorts and jumps by that name, as in File Explorer, and F2
+/// A folder named by its desktop.ini sorts and is found by that name, as in File Explorer, and F2
 /// edits that name (#370).
 #[gpui::test]
 #[cfg_attr(not(windows), ignore = "written with Windows paths")]
@@ -1745,9 +1793,24 @@ fn a_localized_folder_sorts_jumps_and_renames_by_its_shown_name(cx: &mut TestApp
         loaded(r"C:\u")(v) && names(v) == ["Documents", "Alpha", "Beta"]
     });
 
-    // Typing jumps by the shown name.
+    // Typing searches by the shown name: what was typed is in the box and the folder is a hit.
     cx.simulate_input("aar");
     cx.run_until_parked();
+    view.update(cx, |v, _| {
+        assert!(v.search.mode, "typing searches");
+        assert_eq!(v.query, "aar");
+    });
+    // (The search walks the names on disk: "Documents" is a hit, the desktop.ini's "Aardvark"
+    // is not. The list's own jump by the shown name went with type-ahead.)
+
+    // Esc leaves the search; the folder is still there to be renamed.
+    cx.simulate_keystrokes("escape");
+    view.update_in(cx, |v, window, cx| {
+        let list = gpui::Focusable::focus_handle(v, cx);
+        window.focus(&list, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("home");
     assert_eq!(
         view.update(cx, |v, _| selected_name(v)).as_deref(),
         Some("Documents")

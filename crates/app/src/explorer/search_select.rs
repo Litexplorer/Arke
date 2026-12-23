@@ -15,11 +15,11 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use arke_core::sections::Row;
 use arke_core::{Entry, NavKind, SearchHit, SearchResults, Selection};
 use gpui::{Bounds, Context, Modifiers, Pixels, ScrollStrategy, point, px};
 
 use super::Explorer;
-use super::similar::{hit_at_row, row_of_hit};
 
 /// Most tabs one "Open file location in new tab" opens (#487, #695).
 pub(crate) const MAX_LOCATION_TABS: usize = 8;
@@ -50,8 +50,8 @@ pub(super) enum Fresh {
 struct SearchTop {
     /// The hit at the top.
     hit: usize,
-    /// Where "Similar results" was.
-    at: Option<usize>,
+    /// The row that hit was on.
+    row: usize,
     top: Pixels,
     row_h: Pixels,
 }
@@ -434,14 +434,21 @@ impl Explorer {
         if row_h <= px(0.) || top <= px(0.) {
             return None;
         }
-        let at = self.similar_row().map(|(at, _)| at);
         // Not negative, and a row count.
         let row = (top / row_h).floor() as usize;
-        // "Similar results" is no hit: the one under it.
-        let hit = hit_at_row(row, at).unwrap_or(row);
+        // Titles and "Similar results" are no hit: the first hit below them.
+        let layout = self.search_layout();
+        let mut at = row;
+        while matches!(
+            layout.row(at),
+            Some(Row::HereTitle | Row::ElsewhereTitle | Row::Similar)
+        ) {
+            at += 1;
+        }
+        let hit = layout.hit_at_row(at)?;
         Some(SearchTop {
             hit,
-            at,
+            row: layout.row_of_hit(hit),
             top,
             row_h,
         })
@@ -449,10 +456,10 @@ impl Explorer {
 
     /// Scrolls so the hit that was at the top (or the next one still there) is where it was.
     fn keep_search_top(&self, was: &SearchTop, moves: &Moves) {
-        let Some((old, now)) = moves.next_there(was.hit) else {
+        let Some((_, now)) = moves.next_there(was.hit) else {
             return;
         };
-        let by = self.search_row_of(now) as f32 - row_of_hit(old, was.at) as f32;
+        let by = self.search_row_of(now) as f32 - was.row as f32;
         let top = (was.top + was.row_h * by).max(px(0.));
         let state = self.search.scroll.0.borrow();
         let x = state.base_handle.offset().x;
@@ -523,8 +530,8 @@ impl Explorer {
         let Some(keys) = self.search_keys() else {
             return;
         };
-        let at = self.similar_row().map(|(at, _)| at);
-        let hits = self.marquee_rows(area, keys.len(), |row| hit_at_row(row, at));
+        let layout = self.search_layout();
+        let hits = self.marquee_rows(area, keys.len(), |row| layout.hit_at_row(row));
         // The selection before the drag (kept with Ctrl) and the hits in the box.
         let selection = &mut self.search_pick.selection;
         let inside = hits

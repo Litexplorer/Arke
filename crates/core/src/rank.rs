@@ -81,6 +81,10 @@ pub const MAX_FRECENCY_BONUS: i64 = 64;
 const FRECENCY_SCALE: f32 = 24.0;
 /// Items under the user's profile.
 pub const HOME_BONUS: i64 = 8;
+/// Items under the folder being shown, when the search runs from it as well as over the PC
+/// (`explorer::scope::Scope::Both`): the first block of the list, above what frecency and the
+/// profile would have put first.
+pub const HERE_BONUS: i64 = 40;
 /// Items under Windows, Program Files, `ProgramData` or `AppData`.
 pub const SYSTEM_PENALTY: i64 = 16;
 /// Path depth (separators) that costs nothing; each level beyond costs 1, up to
@@ -110,6 +114,9 @@ pub struct RankSignals {
     home: Option<String>,
     /// [`path_key`]s of system and program folders.
     system: Vec<String>,
+    /// [`path_key`] of the folder the search starts from, when it searches it too: its items rank
+    /// first (see [`HERE_BONUS`]).
+    here: Option<String>,
 }
 
 impl RankSignals {
@@ -129,7 +136,15 @@ impl RankSignals {
                 .map(|p| path_key(p))
                 .filter(|k| !k.is_empty())
                 .collect(),
+            here: None,
         }
+    }
+
+    /// The folder the search starts from, whose items rank first ([`HERE_BONUS`]).
+    #[must_use]
+    pub fn with_here(mut self, here: Option<&Path>) -> Self {
+        self.here = here.map(path_key).filter(|k| !k.is_empty());
+        self
     }
 
     fn frecency_of(&self, key: &str) -> f32 {
@@ -142,11 +157,13 @@ fn is_under(key: &str, dir: &str) -> bool {
     key != dir && crate::path::key_within(key, dir)
 }
 
-/// Path bonus for a [`path_key`]: profile up, system and program folders down (they win over
-/// the profile: `AppData` is inside it), very deep paths slightly down.
+/// Path bonus for a [`path_key`]: the folder being searched up, then profile up, system and program
+/// folders down (they win over the profile: `AppData` is inside it), very deep paths slightly down.
 #[must_use]
 pub fn path_bonus(key: &str, signals: &RankSignals) -> i64 {
-    let mut bonus = if signals.system.iter().any(|s| is_under(key, s)) {
+    let mut bonus = if signals.here.as_deref().is_some_and(|h| is_under(key, h)) {
+        HERE_BONUS
+    } else if signals.system.iter().any(|s| is_under(key, s)) {
         -SYSTEM_PENALTY
     } else if signals.home.as_deref().is_some_and(|h| is_under(key, h)) {
         HOME_BONUS
@@ -379,6 +396,21 @@ mod tests {
         assert_eq!(path_bonus(deep, &s), -3);
         let very_deep = format!(r"c:{}\a.txt", r"\d".repeat(40));
         assert_eq!(path_bonus(&very_deep, &s), -MAX_DEPTH_PENALTY);
+    }
+
+    #[test]
+    fn the_folder_being_searched_comes_first() {
+        let s = signals(&[]).with_here(Some(Path::new(r"D:\Work")));
+        assert_eq!(path_bonus(r"d:\work\a.txt", &s), HERE_BONUS);
+        // Only what is under it, not the folder itself or its siblings.
+        assert_eq!(path_bonus(r"d:\work", &s), 0);
+        assert_eq!(path_bonus(r"d:\workshop\a.txt", &s), 0);
+        let mut hits = vec![
+            hit(r"C:\Users\me\Documents\report.docx", 200),
+            hit(r"D:\Work\old\report.docx", 200),
+        ];
+        rerank(&mut hits, &q("report"), &s);
+        assert_eq!(hits[0].path, Path::new(r"D:\Work\old\report.docx"));
     }
 
     #[test]

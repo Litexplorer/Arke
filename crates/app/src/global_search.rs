@@ -22,7 +22,7 @@
 //!   watcher keeps them current. A share reached both through a mapped drive and as
 //!   `\\server\share` is indexed once.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Weak;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -41,9 +41,10 @@ use crate::shell::{PlaceKind, Shell};
 const FRECENT_MAX: usize = 32;
 
 /// Ranking signals: the visit history plus the profile and system folders (from the environment,
-/// read once).
+/// read once), and the folder the search starts from (`here`, whose items rank first).
 fn rank_signals(
     history: Option<Arc<arke_core::frecency::FrecencySnapshot>>,
+    here: Option<&Path>,
 ) -> arke_core::rank::RankSignals {
     static FOLDERS: std::sync::OnceLock<(Option<PathBuf>, Vec<PathBuf>)> =
         std::sync::OnceLock::new();
@@ -64,7 +65,7 @@ fn rank_signals(
         }
         (home, system)
     });
-    arke_core::rank::RankSignals::new(history, home.as_deref(), system)
+    arke_core::rank::RankSignals::new(history, home.as_deref(), system).with_here(here)
 }
 
 /// Which roots to index.
@@ -680,6 +681,7 @@ impl GlobalSearch {
         limit: usize,
         similar: bool,
         best: BestBy,
+        here: Option<PathBuf>,
         cx: &App,
     ) -> Option<Task<Found>> {
         let service = self.service.clone()?;
@@ -703,6 +705,7 @@ impl GlobalSearch {
                 limit,
                 similar,
                 best,
+                here.as_deref(),
                 flag.as_ref(),
             ) {
                 let _ = tx.send(found);
@@ -875,6 +878,7 @@ fn query_indexes(
     limit: usize,
     similar: bool,
     best: BestBy,
+    here: Option<&Path>,
     cancel: &AtomicBool,
 ) -> Option<Found> {
     let Indexes {
@@ -882,7 +886,7 @@ fn query_indexes(
         net,
         history,
     } = indexes;
-    let signals = rank_signals(history.clone());
+    let signals = rank_signals(history.clone(), here);
     let clock = crate::platform::sys::clock();
     // Top hits from each index, merged and ordered by match quality, then by what the user opens
     // and where it is (`arke_core::rank`); picked by date or size, only by that.
@@ -970,7 +974,8 @@ pub(crate) fn search_published(
         net: &net,
         history: crate::search_history::published_for_search(),
     };
-    query_indexes(&indexes, query, limit, false, BestBy::Match, cancel)
+    // No folder to rank against: the integration API has no folder in view.
+    query_indexes(&indexes, query, limit, false, BestBy::Match, None, cancel)
         .map(|found| found.exact)
         .ok_or(NotSearchable::Cancelled)
 }

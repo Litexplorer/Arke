@@ -380,6 +380,9 @@ impl Explorer {
         // The conditions become the box's tokens, the rest its text (`search_tokens.rs`); a caret
         // keeps its distance from the end, where `content:"…"` is.
         let (terms, rest) = iq::take_conditions(&text, false);
+        // Asking for the caret somewhere in particular (the contents switch types inside the
+        // quotes) outranks putting it after what was typed.
+        let caret_wanted = caret.is_some();
         let caret = caret.map(|at| rest.len().saturating_sub(text.len().saturating_sub(at)));
         self.filter_terms = terms;
         // Ctrl+Z in the box takes the filter back out.
@@ -394,6 +397,15 @@ impl Explorer {
         let focus = self.filter_input.read(cx).focus_handle(cx);
         if focus_box || !self.panel.focus.is_focused(window) {
             window.focus(&focus, cx);
+            if focus_box && !caret_wanted {
+                // A character typed in the list put the text there: the caret goes after it. The
+                // other ways in (Ctrl+F, the magnifier) select the text so typing replaces it,
+                // which would leave a typed search looking all selected.
+                self.filter_input.update(cx, |input, cx| {
+                    let end = input.text().len();
+                    input.select_range(end..end, cx);
+                });
+            }
         }
         cx.notify();
     }

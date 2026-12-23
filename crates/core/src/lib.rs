@@ -143,6 +143,7 @@ pub mod rank;
 pub mod remote;
 pub mod scrub;
 pub mod search;
+pub mod sections;
 pub mod selection;
 pub mod service;
 pub mod site;

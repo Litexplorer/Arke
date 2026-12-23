@@ -61,23 +61,30 @@ impl Explorer {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let focused = state == layout::SearchBox::Typing;
-        let active = !self.query.is_empty() || self.search.mode || self.search.waiting.is_some();
+        // While the type-to-search card holds the box (`quick_search.rs`), the box drawn here is
+        // the box at rest: its placeholder, no highlight, none of its buttons — what is searched
+        // for is the card's to show. It takes no press and no key either: a press here would focus
+        // the input the card holds and edit the search from the top of the window again.
+        let in_card = self.quick_search.open && self.search.mode;
+        let focused = state == layout::SearchBox::Typing && !in_card;
+        let active = !in_card
+            && (!self.query.is_empty() || self.search.mode || self.search.waiting.is_some());
         let collapsed = !in_path && width <= theme::h_ctl();
         // Not in use but holding text: it shows from its start and ends in "…"; the tooltip has
         // all of it.
-        let summary = !focused && !collapsed && !self.query.is_empty();
+        let summary = !focused && !collapsed && !self.query.is_empty() && !in_card;
         // The text after the tokens.
         let typed = SharedString::from(self.filter_input.read(cx).text().to_owned());
         let counted = !self.filter_terms.is_empty()
             && !self.tokens_fit(width, self.search_chrome_width(window), window, cx);
-        let tokens = if collapsed {
+        let tokens = if collapsed || in_card {
             None
         } else {
             self.render_tokens(counted, cx)
         };
-        // In the path box the scope chip leads, always shown, and opens the search panel.
-        let lead_chip = if in_path {
+        // In the path box the scope chip leads, always shown, and opens the search panel (not
+        // while the card holds the box: it opens the panel under the real box, in the card).
+        let lead_chip = if in_path && !in_card {
             self.render_scope_chip(focused, true, cx)
         } else {
             None
@@ -106,7 +113,9 @@ impl Explorer {
                 }),
             )
             .w_full()
-            .map(|d| Self::search_box_presses(d, collapsed, summary, !in_path, cx))
+            .when(!in_card, |d| {
+                Self::search_box_presses(d, collapsed, summary, !in_path, cx)
+            })
             .overflow_hidden()
             .when(collapsed, |d| {
                 d.tooltip_below(if self.query.is_empty() {
@@ -159,18 +168,19 @@ impl Explorer {
                                 .child(self.search_summary_measure())
                                 .child(typed)
                         })
-                        .when(!summary, |d| d.child(self.filter_input.clone())),
+                        .when(in_card, |d| d.child(self.idle_stand_in(cx)))
+                        .when(!in_card && !summary, |d| d.child(self.filter_input.clone())),
                 )
             })
-            .when(!self.query.is_empty() && !collapsed && !in_path, |d| {
+            .when(!in_card && !self.query.is_empty() && !collapsed && !in_path, |d| {
                 d.child(Self::filter_clear(cx))
             })
             // Scope other than "this folder": show it on the right.
-            .when(!collapsed && !in_path, |d| {
+            .when(!in_card && !collapsed && !in_path, |d| {
                 d.children(self.render_scope_chip(focused, false, cx))
             })
             // In the path box: the × that clears the search and brings the path back.
-            .when(in_path, |d| d.child(Self::path_search_close(cx)));
+            .when(in_path && !in_card, |d| d.child(Self::path_search_close(cx)));
         let filter_box = Self::bind_scope_actions(filter_box, cx);
         div()
             .relative()
@@ -189,6 +199,20 @@ impl Explorer {
                     && !self.filter_input.read(cx).menu_open(),
                 |d| d.child(self.render_scope_strip(width, window, cx)),
             )
+    }
+
+    /// What the box shows while the type-to-search card holds the input: its idle placeholder, as
+    /// plain text of the box's height, taking neither a click nor a key. The query is the card's
+    /// (`quick_search.rs`), and the box here looks as it does with nothing searched.
+    fn idle_stand_in(&self, cx: &App) -> impl IntoElement {
+        div()
+            .h(theme::h_ctl())
+            .flex()
+            .items_center()
+            .min_w_0()
+            .truncate()
+            .text_color(theme::text_subtle())
+            .child(self.filter_placeholder(&rust_i18n::locale(), false, cx))
     }
 
     /// The × in the filter box: clear the text and go back to "this folder".
@@ -994,26 +1018,56 @@ impl Explorer {
     /// count and the like (`explorer/status_chip.rs`).
     pub(crate) fn info_parts(&self, cx: &App) -> Vec<String> {
         let mut parts: Vec<String> = Vec::new();
-        if self.search.global {
+        if self.search.run == super::super::search::Run::Computer {
             return self.computer_info(cx);
         }
         if self.search.mode {
             if let Some(r) = &self.search.results {
-                let mut s = tn!("info.matched", r.matched as usize).into_owned();
-                if r.matched as usize > MAX_HITS {
-                    s.push_str(&t!("info.showing_first", count = format_count(MAX_HITS)));
+                if self.search.run.both() {
+                    // Two searches, two counts: one number would add what the folder's walk found
+                    // to the index's top hits, which are cut at `MAX_COMPUTER_HITS`, and read as
+                    // a total neither search gave.
+                    let pc_similar = r.similar.saturating_sub(r.similar_here);
+                    let elsewhere = r
+                        .hits
+                        .len()
+                        .saturating_sub(r.here)
+                        .saturating_sub(pc_similar);
+                    let count =
+                        |label: &str, n: usize| format!("{label} {}", tn!("info.matched", n));
+                    // Fuzzy hits don't match what was typed: they are listed, not counted.
+                    if self.search.here.is_some() || r.exact_end() > 0 {
+                        parts.push(count(&t!("scope.section_here"), r.exact_end()));
+                    }
+                    if elsewhere > 0 {
+                        parts.push(count(&t!("scope.section_elsewhere"), elsewhere));
+                    }
+                    if parts.is_empty() {
+                        parts.push(tn!("info.matched", 0).into_owned());
+                    }
+                } else {
+                    let mut s = tn!("info.matched", r.matched as usize).into_owned();
+                    if r.matched as usize > MAX_HITS {
+                        s.push_str(&t!("info.showing_first", count = format_count(MAX_HITS)));
+                    }
+                    parts.push(s);
                 }
-                parts.push(s);
+                // Only the folder's walk scans; this PC's hits come from the index, which counts
+                // nothing, so "scanned 0 items" must not stand in for a search that found nothing.
                 let scanned = if r.contents {
-                    tn!("info.content_read", r.read as usize).into_owned()
+                    Some(tn!("info.content_read", r.read as usize).into_owned())
+                } else if self.search.run.both() && r.scanned == 0 {
+                    None
                 } else {
-                    t!("info.scanned", count = format_count(r.scanned as usize)).into_owned()
+                    Some(t!("info.scanned", count = format_count(r.scanned as usize)).into_owned())
                 };
-                parts.push(if r.searching {
-                    t!("info.searching", scanned = scanned).into_owned()
-                } else {
-                    scanned
-                });
+                if let Some(scanned) = scanned {
+                    parts.push(if r.searching {
+                        t!("info.searching", scanned = scanned).into_owned()
+                    } else {
+                        scanned
+                    });
+                }
                 if r.truncated {
                     parts.push(t!("info.truncated").into_owned());
                 }

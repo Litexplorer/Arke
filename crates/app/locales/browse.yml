@@ -391,6 +391,17 @@ scope.computer:
   it: Questo PC
   pl: Ten komputer
   uk: Цей ПК
+scope.both:
+  en: This folder and this PC
+  zh-TW: 目前資料夾和整台電腦
+  zh-CN: 当前文件夹和整台电脑
+  de: Dieser Ordner und dieser PC
+  es: Esta carpeta y este equipo
+  pt-BR: Esta pasta e este computador
+  ja: このフォルダーと PC
+  ru: "Эта папка и весь компьютер"
+  fr: "Ce dossier et ce PC"
+  ko: "이 폴더와 내 PC"
 scope.here_hint:
   en: Filters as you type
   zh-TW: 邊打邊篩選
@@ -503,6 +514,28 @@ scope.section:
   it: Cerca in
   pl: Szukaj w
   uk: Де шукати
+scope.section_here:
+  en: This folder
+  zh-TW: 目前資料夾
+  zh-CN: 当前文件夹
+  de: Dieser Ordner
+  es: Esta carpeta
+  pt-BR: Esta pasta
+  ja: このフォルダー
+  ru: "Эта папка"
+  fr: "Ce dossier"
+  ko: "이 폴더"
+scope.section_elsewhere:
+  en: Other places
+  zh-TW: 其他位置
+  zh-CN: 其他位置
+  de: Andere Orte
+  es: Otros lugares
+  pt-BR: Outros locais
+  ja: その他の場所
+  ru: "Другие места"
+  fr: "Autres emplacements"
+  ko: "다른 위치"
 search.panel:
   en: Search options
   zh-TW: 搜尋選項

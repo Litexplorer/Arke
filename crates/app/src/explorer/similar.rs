@@ -22,7 +22,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use arke_core::index_query::{self as iq, NameMatch};
-use arke_core::{SearchHit, SearchSort};
+use arke_core::{SearchHit, SearchSort, sections::Row};
 use gpui::{
     AnyElement, ClickEvent, Context, MouseButton, MouseDownEvent, Pixels, ScrollStrategy,
     SharedString, Window, div, prelude::*, px, svg,
@@ -79,23 +79,6 @@ pub(crate) fn sort_hits(
     let mut out = arke_core::sort_search_hits(&hits[..split], sort);
     out.extend(arke_core::sort_search_hits(&hits[split..], sort));
     out
-}
-
-/// Hit at list row `row` when the extra row is at `at`; `None` for the extra row itself.
-pub(crate) const fn hit_at_row(row: usize, at: Option<usize>) -> Option<usize> {
-    match at {
-        Some(at) if row == at => None,
-        Some(at) if row > at => Some(row - 1),
-        _ => Some(row),
-    }
-}
-
-/// List row of hit `ix` when the extra row is at `at`.
-pub(crate) const fn row_of_hit(ix: usize, at: Option<usize>) -> usize {
-    match at {
-        Some(at) if ix >= at => ix + 1,
-        _ => ix,
-    }
 }
 
 /// What a cursor key does with the selection when it lands on a hit.
@@ -196,10 +179,20 @@ impl Explorer {
             return self.filter_similar_row();
         }
         let results = self.search.results.as_ref()?;
-        let opened = self.similar_opened();
-        SimilarRow::of(results.hits.len(), results.similar, opened, || {
-            self.query_has_similar()
-        })
+        // Fuzzy hits don't match what was typed: with none matching it in either block, the note
+        // says so above them instead of letting them read as results.
+        if results.hits.len() == results.similar {
+            return (results.similar > 0).then_some((0, SimilarRow::Only));
+        }
+        if !self.query_has_similar() {
+            return None;
+        }
+        let open = self.similar_opened() || results.similar > 0;
+        Some((
+            // The row closes the folder's own exact hits; this PC's block follows it.
+            results.exact_end(),
+            if open { SimilarRow::Open } else { SimilarRow::Closed },
+        ))
     }
 
     /// Whether the keyboard cursor is on "Similar results" (and the row is there to be on).
@@ -218,10 +211,10 @@ impl Explorer {
         self.similar.focus = true;
         if self.search.mode {
             self.search.cursor = None;
-            let at = self.similar_row().map_or(0, |(at, _)| at);
+            let row = self.search_layout().similar_row().unwrap_or(0);
             self.search
                 .scroll
-                .scroll_to_item(at, ScrollStrategy::Nearest);
+                .scroll_to_item(row, ScrollStrategy::Nearest);
         } else {
             self.cursor = None;
             match landing {
@@ -353,17 +346,22 @@ impl Explorer {
         if matches!(step, Step::Left | Step::Right) {
             return false;
         }
-        let Some((at, SimilarRow::Closed | SimilarRow::Open)) = self.similar_row() else {
+        if !matches!(
+            self.similar_row(),
+            Some((_, SimilarRow::Closed | SimilarRow::Open))
+        ) {
             return false;
-        };
-        let last = self.search_row_count().saturating_sub(1);
+        }
+        let layout = self.search_layout();
+        let last = layout.row_count().saturating_sub(1);
         let current = if self.similar_focused() {
-            Some(at)
+            layout.similar_row()
         } else {
-            self.search.cursor.map(|ix| row_of_hit(ix, Some(at)))
+            self.search.cursor.map(|ix| layout.row_of_hit(ix))
         };
         let page = self.page_rows(window);
-        let to = match step {
+        let forward = matches!(step, Step::Next | Step::PageDown | Step::Last);
+        let mut to = match step {
             Step::Prev => current.map_or(0, |r| r.saturating_sub(1)),
             Step::Next => current.map_or(0, |r| (r + 1).min(last)),
             Step::PageUp => current.map_or(0, |r| r.saturating_sub(page)),
@@ -371,9 +369,21 @@ impl Explorer {
             Step::First => 0,
             Step::Last | Step::Left | Step::Right => last,
         };
-        match hit_at_row(to, Some(at)) {
-            None => self.focus_similar_row(landing, cx),
-            Some(ix) => self.land_on(ix, landing, cx),
+        // Section titles are not stops: a key that lands on one goes on the way it was going.
+        for _ in 0..=last {
+            if !matches!(layout.row(to), Some(Row::HereTitle | Row::ElsewhereTitle)) {
+                break;
+            }
+            to = if forward {
+                (to + 1).min(last)
+            } else {
+                to.saturating_sub(1)
+            };
+        }
+        match layout.row(to) {
+            Some(Row::Similar) => self.focus_similar_row(landing, cx),
+            Some(Row::Hit(ix)) => self.land_on(ix, landing, cx),
+            Some(Row::HereTitle | Row::ElsewhereTitle) | None => {}
         }
         true
     }
@@ -387,15 +397,14 @@ impl Explorer {
         }
     }
 
-    /// Rows in the results list: the hits and the extra row.
+    /// Rows in the results list: the hits, the extra row and any section titles.
     pub(crate) fn search_row_count(&self) -> usize {
-        let hits = self.search.results.as_ref().map_or(0, |r| r.hits.len());
-        hits + usize::from(self.similar_row().is_some())
+        self.search_layout().row_count()
     }
 
     /// List row of hit `ix` (for scrolling to it).
     pub(crate) fn search_row_of(&self, ix: usize) -> usize {
-        row_of_hit(ix, self.similar_row().map(|(at, _)| at))
+        self.search_layout().row_of_hit(ix)
     }
 
     /// Opens or closes "Similar results" (a click on the row, or a screen reader's expand and
@@ -404,9 +413,10 @@ impl Explorer {
         match self.similar_row() {
             Some((_, SimilarRow::Closed)) => {
                 self.similar.open = Some(self.query.clone());
-                if self.search.global {
+                if self.search.run.computer() {
                     self.run_global(cx);
-                } else {
+                }
+                if self.search.run.subfolders() {
                     self.match_names_again(cx);
                 }
             }
@@ -417,9 +427,11 @@ impl Explorer {
                 } else {
                     self.filter.drop_similar();
                 }
-                if self.search.global {
+                if self.search.run.computer() {
+                    // A query in flight would bring them back.
                     self.pc_similar_closed(cx);
-                } else {
+                }
+                if self.search.run.subfolders() {
                     self.match_names_again(cx);
                 }
             }
@@ -450,22 +462,38 @@ impl Explorer {
         if results.similar == 0 {
             return;
         }
-        let exact = results.hits.len().saturating_sub(results.similar);
-        results.hits = Arc::new(results.hits[..exact].to_vec());
-        results.matched = u32::try_from(exact).unwrap_or(u32::MAX);
-        results.similar = 0;
-        // The relevance order has the exact ones first too.
-        if let Some(relevance) = self.search.relevance.take() {
-            let kept = relevance[..exact.min(relevance.len())].to_vec();
-            self.search.relevance = Some(Arc::new(kept));
+        let len = results.hits.len();
+        // One search's hits are one block; a merged list has the folder's, then this PC's.
+        let here = if results.here > 0 {
+            results.here.min(len)
+        } else {
+            len
+        };
+        let first_end = here.saturating_sub(results.similar_here);
+        let pc_similar = results.similar.saturating_sub(results.similar_here);
+        let pc_end = len.saturating_sub(pc_similar);
+        // Only the similar hits go: each block keeps its exact ones.
+        let mut kept = results.hits[..first_end].to_vec();
+        if here < pc_end {
+            kept.extend(results.hits[here..pc_end].iter().cloned());
         }
-        self.search.cursor = self.search.cursor.and_then(|ix| {
-            if ix < exact {
-                Some(ix)
-            } else {
-                exact.checked_sub(1)
-            }
-        });
+        results.hits = Arc::new(kept);
+        results.matched = results
+            .matched
+            .saturating_sub(u32::try_from(results.similar).unwrap_or(u32::MAX));
+        results.similar = 0;
+        results.similar_here = 0;
+        if results.here > 0 {
+            results.here = first_end;
+        }
+        // The relevance order no longer matches the hits: the next header click re-sorts them.
+        self.search.relevance = None;
+        let len = results.hits.len();
+        self.search.cursor = self
+            .search
+            .cursor
+            .filter(|_| len > 0)
+            .map(|ix| ix.min(len - 1));
         self.sync_search_pick();
     }
 
@@ -637,29 +665,5 @@ impl Explorer {
                 this.toggle_similar(cx);
             }))
             .into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The extra row sits between hits: rows and hits convert both ways around it.
-    #[test]
-    fn rows_skip_the_similar_row() {
-        // Two exact hits, the row, then similar hits.
-        assert_eq!(hit_at_row(0, Some(2)), Some(0));
-        assert_eq!(hit_at_row(1, Some(2)), Some(1));
-        assert_eq!(hit_at_row(2, Some(2)), None);
-        assert_eq!(hit_at_row(3, Some(2)), Some(2));
-        assert_eq!(row_of_hit(1, Some(2)), 1);
-        assert_eq!(row_of_hit(2, Some(2)), 3);
-        // The note above similar hits only.
-        assert_eq!(hit_at_row(0, Some(0)), None);
-        assert_eq!(hit_at_row(1, Some(0)), Some(0));
-        assert_eq!(row_of_hit(0, Some(0)), 1);
-        // No row.
-        assert_eq!(hit_at_row(5, None), Some(5));
-        assert_eq!(row_of_hit(5, None), 5);
     }
 }

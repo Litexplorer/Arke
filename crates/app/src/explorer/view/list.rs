@@ -2,6 +2,7 @@
 //! instead of a list (empty folder, no match, a failed listing), with its scrollbars.
 
 use rust_i18n::t;
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -24,7 +25,6 @@ use super::super::details::shown_extension;
 use super::super::drop_policy::Role;
 use super::super::layout;
 use super::super::search_select::rel_entry;
-use super::super::similar::hit_at_row;
 use super::super::{
     DragPreview, DraggedFiles, DropPlace, ErrorAction, Explorer, GoUp, Look, ViewMode,
 };
@@ -1544,35 +1544,70 @@ impl Explorer {
         };
         // "Search in this folder": locations start at that folder, below the folder shown.
         let base = self.search_in_name().map(PathBuf::from);
-        // "Similar results" (#396) is a row between hits, not a hit.
+        // "Similar results" (#396) and the section titles of a "both" search are rows between
+        // hits, not hits.
         let similar = self.similar_row();
-        let at = similar.map(|(at, _)| at);
+        let layout = self.search_layout();
         // The hits on screen, as entries named by their path as the rows of expanded folders are:
         // they are looked up and drawn like those.
         let entries: Vec<Entry> = range
             .clone()
-            .filter_map(|row| results.hits.get(hit_at_row(row, at)?))
+            .filter_map(|row| results.hits.get(layout.hit_at_row(row)?))
             .map(|hit| rel_entry(hit))
             .collect();
         let marks = self.hit_marks(&results.root, &entries, cx);
         let mut drawn = entries.iter().enumerate();
         let mut rows = Vec::with_capacity(range.len());
         for row in range {
-            match hit_at_row(row, at) {
-                None => {
+            match layout.row(row) {
+                Some(arke_core::sections::Row::HereTitle) => {
+                    rows.push(self.section_title_row(row, t!("scope.section_here")));
+                }
+                Some(arke_core::sections::Row::ElsewhereTitle) => {
+                    rows.push(self.section_title_row(row, t!("scope.section_elsewhere")));
+                }
+                Some(arke_core::sections::Row::Similar) => {
                     if let Some((_, kind)) = similar {
                         rows.push(self.similar_row_element(row, kind, None, focused, cx));
                     }
                 }
-                Some(ix) => {
+                Some(arke_core::sections::Row::Hit(ix)) => {
                     if let Some((hit, (k, entry))) = results.hits.get(ix).zip(drawn.next()) {
                         let decor = self.decoration(k, entry, &marks);
                         rows.push(self.search_row(ix, hit, &decor, base.as_deref(), focused, cx));
                     }
                 }
+                None => {}
             }
         }
         rows
+    }
+
+    /// A section title above a block of search results ("This folder", "Other places"): a row
+    /// as tall as the hits so the list stays uniform, and not a hit, so it takes no selection,
+    /// shows no hover wash and is skipped by the keyboard (`arke_core::sections::Layout`).
+    fn section_title_row(&self, row: usize, label: Cow<'static, str>) -> AnyElement {
+        div()
+            .id(("search-section", row))
+            .map(|d| match self.measured.cols {
+                Some(c) => d.w(c.row).flex_none(),
+                None => d.w_full(),
+            })
+            .h(self.row_height())
+            .px(theme::s_12())
+            .flex()
+            .items_center()
+            .a11y(gpui::Role::Heading, label.clone().into_owned())
+            .aria_level(1)
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(theme::fs_12())
+                    .text_color(theme::text_subtle())
+                    .child(label.into_owned()),
+            )
+            .into_any_element()
     }
 
     /// One search hit's row (`ix` in the hits).
@@ -1695,7 +1730,7 @@ impl Explorer {
                 .child(text)
                 .into_any_element()
         };
-        if self.search.global
+        if self.search.run == super::super::search::Run::Computer
             && let Some(placeholder) = self.computer_placeholder(cx)
         {
             return placeholder;
@@ -1832,6 +1867,13 @@ impl Explorer {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                    // A press on the list puts the type-to-search card away and leaves its search
+                    // running: the results stay, the box goes back to the title row. A press on the
+                    // card itself never reaches here (it is drawn over the list, occluding it).
+                    if this.quick_search.open {
+                        this.quick_search.open = false;
+                        cx.notify();
+                    }
                     window.focus(&this.list_focus, cx);
                     // Double click on empty space goes up (setting, off by default); presses on
                     // items are handled by the row.

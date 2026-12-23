@@ -75,6 +75,7 @@ mod path_bar;
 mod path_edit;
 pub(crate) mod photos;
 mod preview;
+mod quick_search;
 mod reads;
 mod refresh_flash;
 pub(crate) mod restore_undo;
@@ -84,6 +85,7 @@ pub(crate) mod scope;
 mod search;
 pub(crate) mod search_select;
 mod search_tokens;
+mod sections;
 mod selection;
 mod selection_totals;
 mod shelf_ops;
@@ -1149,6 +1151,8 @@ pub(crate) struct Explorer {
     /// The search panel under the box: its filter menu, keyboard position and whether it is
     /// open (`scope.rs` keeps it).
     panel: scope::SearchPanel,
+    /// The card type-to-search types into, over the list's corner (`quick_search.rs` keeps it).
+    pub(crate) quick_search: quick_search::QuickSearch,
     /// What is selected in the search results (#413), with the list's own [`Selection`].
     pub(crate) search_pick: search_select::SearchPick,
     /// "Similar results" in the search results (`similar.rs` keeps it).
@@ -1585,6 +1589,7 @@ impl Explorer {
             filter_terms: Vec::new(),
             filter: filters::ListFilter::default(),
             panel: scope::SearchPanel::new(cx.focus_handle()),
+            quick_search: quick_search::QuickSearch::default(),
             search_pick: search_select::SearchPick::default(),
             similar: similar::Similar::new(),
             pc_query: scope::PcQuery::default(),

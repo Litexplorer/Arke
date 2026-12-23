@@ -195,9 +195,12 @@ fn accept_drops_into(
 }
 
 impl Explorer {
-    /// Floating layers over the list: path bar menus, context menu, Quick Look.
+    /// Floating layers over the list: the type-to-search card, path bar menus, context menu,
+    /// Quick Look.
     fn render_floating(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         [
+            // First, so the menus and Quick Look stay above the list it covers.
+            self.render_quick_search(window, cx),
             self.render_path_overlays(window, cx),
             self.render_context_menu(cx),
             self.preview
@@ -359,7 +362,7 @@ impl Render for Explorer {
                                         self.failed.is_none()
                                             && (self.search.mode
                                                 || self.view_mode == ViewMode::Details)
-                                            && !(self.search.global
+                                            && !(self.search.run == super::search::Run::Computer
                                                 && self.search.results.is_none()),
                                         |d| d.child(self.render_header(cx)),
                                     )

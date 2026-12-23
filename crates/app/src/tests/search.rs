@@ -809,7 +809,7 @@ fn search_box_scopes_reach_the_whole_computer(cx: &mut TestAppContext) {
     });
     assert!(!global.update(cx, |g, _| g.enabled()), "off by default");
 
-    // This folder, subfolders, whole PC; the query stays.
+    // This folder, subfolders, both, whole PC; the query stays.
     cx.dispatch_action(FocusFilter);
     cx.simulate_input("quarterly");
     view.update(cx, |v, _| assert_eq!(v.scope(), Scope::Here));
@@ -820,6 +820,13 @@ fn search_box_scopes_reach_the_whole_computer(cx: &mut TestAppContext) {
         v.scope() == Scope::Subfolders && v.search.results.as_ref().is_some_and(|r| !r.searching)
     });
     view.update(cx, |v, _| assert!(final_hits(v).is_empty()));
+    // Both: the folder's own search and this PC's, in one list.
+    cx.simulate_keystrokes("right");
+    view.update(cx, |v, _| {
+        assert_eq!(v.scope(), Scope::Both);
+        assert_eq!(v.query, "quarterly");
+    });
+    // This PC alone: the box keeps the text, the index has nothing to answer yet.
     cx.simulate_keystrokes("right");
     view.update(cx, |v, _| {
         assert_eq!(v.scope(), Scope::Computer);
@@ -828,8 +835,11 @@ fn search_box_scopes_reach_the_whole_computer(cx: &mut TestAppContext) {
     });
     // Left goes back, Right forward again; typing goes on into the box, Esc closes the panel.
     cx.simulate_keystrokes("left");
+    view.update(cx, |v, _| assert_eq!(v.scope(), Scope::Both));
+    cx.simulate_keystrokes("left");
     view.update(cx, |v, _| assert_eq!(v.scope(), Scope::Subfolders));
-    cx.simulate_keystrokes("right");
+    cx.simulate_keystrokes("right right");
+    view.update(cx, |v, _| assert_eq!(v.scope(), Scope::Computer));
     cx.simulate_keystrokes("escape");
 
     // Enabled: results appear on their own once the index is built (full paths).
@@ -1243,4 +1253,146 @@ fn tab_passes_the_search_panel_by(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("alt-down");
     cx.run_until_parked();
     assert_eq!(panel_read(cx), on, "Alt+Down goes into the panel");
+}
+
+/// Typing in the list searches at once (Listary): the letters go into the box, the list becomes
+/// search results in two blocks, the folder's own hits first and the rest of this PC under them,
+/// each under a title of its own.
+#[gpui::test]
+fn typing_in_the_list_searches_the_folder_and_the_pc(cx: &mut TestAppContext) {
+    use crate::explorer::scope::Scope;
+    use crate::global_search::{GlobalSearch, Roots};
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\t", vec![file("report.txt", 1)]);
+    fs.insert_dir(r"C:\other", vec![file("report-old.txt", 1)]);
+    let shell = Arc::new(FakeShell::default());
+    let (ws, cx) = setup_workspace_with(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:\t");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\t"));
+    cx.update(|_, cx| {
+        GlobalSearch::init(
+            Arc::clone(&fs) as Arc<dyn arke_core::Fs>,
+            Arc::clone(&shell) as Arc<dyn crate::shell::Shell>,
+            Roots::Fixed(vec![PathBuf::from(r"C:\")]),
+            None,
+            cx,
+        );
+    });
+    cx.update(|_, cx| GlobalSearch::enable(cx));
+
+    // Typed in the list: the letters go into the box, which takes the keys, and both searches
+    // start from there.
+    cx.simulate_input("report");
+    view.update(cx, |v, _| {
+        assert_eq!(v.query, "report", "the letters are in the box");
+        assert!(v.search.mode, "typing in the list searches");
+        assert_eq!(v.scope(), Scope::Both, "the folder and this PC at once");
+    });
+
+    // The folder's own hit and this PC's, in one list: the folder's first, as full paths.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        cx.run_until_parked();
+        let (hits, rows) = view.update(cx, |v, _| (final_hits(v), v.search_row_count()));
+        if hits.len() > 1 {
+            let mut sorted = hits.clone();
+            sorted.sort();
+            assert_eq!(
+                sorted,
+                [r"C:\other\report-old.txt", r"C:\t\report.txt"],
+                "both blocks, the folder's own first: {hits:?}"
+            );
+            // Two rows more than the hits: a title above each block ("Similar results", when
+            // the query has any, is a row of its own on top of those).
+            let similar = view.update(cx, |v, _| usize::from(v.similar_row().is_some()));
+            assert_eq!(
+                rows,
+                hits.len() + 2 + similar,
+                "a title and a hit for each block: {hits:?}"
+            );
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "one block only: hits {hits:?}, rows {rows}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A search ends where it was opened from: Enter on a folder found goes into it, and the list is
+/// the folder's own again, the box empty and the scope back on this folder. Typing then searches
+/// the new folder and this PC, as it did before.
+#[gpui::test]
+fn opening_a_folder_from_search_returns_to_the_list_and_typing_searches_again(
+    cx: &mut TestAppContext,
+) {
+    use crate::explorer::scope::Scope;
+    use crate::global_search::{GlobalSearch, Roots};
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\t", vec![dir("docs"), file("report.txt", 1)]);
+    fs.insert_dir(r"C:\t\docs", vec![file("inner.txt", 1)]);
+    let shell = Arc::new(FakeShell::default());
+    let (ws, cx) = setup_workspace_with(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:\t");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\t"));
+    cx.update(|_, cx| {
+        GlobalSearch::init(
+            Arc::clone(&fs) as Arc<dyn arke_core::Fs>,
+            Arc::clone(&shell) as Arc<dyn crate::shell::Shell>,
+            Roots::Fixed(vec![PathBuf::from(r"C:\")]),
+            None,
+            cx,
+        );
+    });
+    cx.update(|_, cx| GlobalSearch::enable(cx));
+
+    // Typed in the list: it searches the folder and this PC.
+    cx.simulate_input("docs");
+    view.update(cx, |v, _| {
+        assert_eq!(v.query, "docs");
+        assert!(v.search.mode, "typing in the list searches");
+        assert_eq!(v.scope(), Scope::Both);
+    });
+    // Both halves in one list: the folder's own hit, as a full path.
+    wait_until(cx, &view, "the folder as a hit", |v| {
+        final_hits(v) == [r"C:\t\docs"]
+    });
+
+    // Enter on it opens it, and the search ends with the folder it opened.
+    cx.simulate_keystrokes("enter");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        cx.run_until_parked();
+        if view.update(cx, |v, _| loaded(r"C:\t\docs")(v)) {
+            break;
+        }
+        let state = view.update(cx, |v, _| {
+            (
+                v.current_path().map(Path::to_path_buf),
+                v.search.mode,
+                v.search.cursor,
+                final_hits(v),
+            )
+        });
+        assert!(Instant::now() < deadline, "not opened: {state:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    view.update(cx, |v, _| {
+        assert!(!v.search.mode, "opening a hit ends the search");
+        assert!(v.query.is_empty(), "the box is empty again");
+        assert_eq!(v.scope(), Scope::Here, "and the scope is this folder");
+        assert_eq!(names(v), ["inner.txt"], "the folder's own list");
+    });
+
+    // Typing again searches: the new folder and this PC, in one list.
+    cx.simulate_input("inner");
+    view.update(cx, |v, _| {
+        assert!(v.search.mode, "typing searches again");
+        assert_eq!(v.query, "inner");
+        assert_eq!(v.scope(), Scope::Both);
+    });
+    wait_until(cx, &view, "the inner file", |v| {
+        final_hits(v) == [r"C:\t\docs\inner.txt"]
+    });
 }

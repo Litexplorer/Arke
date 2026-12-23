@@ -990,11 +990,14 @@ fn location_of(pane: &PaneInput<'_>) -> Location {
 fn search_root(explorer: &Explorer) -> Option<&Path> {
     match explorer.active_scope() {
         Scope::Computer => None,
-        Scope::Here | Scope::Subfolders => explorer
+        // Both lists this PC's hits too, but the folder shown is where its search starts.
+        Scope::Here | Scope::Subfolders | Scope::Both => explorer
             .search
             .results
             .as_ref()
             .map(|r| r.root.as_path())
+            // Both's list merges the two searches, and has no root of its own.
+            .filter(|root| !root.as_os_str().is_empty())
             .or_else(|| explorer.display_path()),
     }
 }

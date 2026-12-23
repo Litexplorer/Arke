@@ -744,10 +744,10 @@ impl Explorer {
         let results = self.search.results.as_ref()?;
         let mut widths = Vec::new();
         let base = self.search_in_name().map(std::path::PathBuf::from);
-        // "Similar results" is a row of its own (`explorer/similar.rs`), not a hit.
-        let similar = self.similar_row().map(|(at, _)| at);
+        // Section titles and "Similar results" are rows of their own, not hits.
+        let layout = self.search_layout();
         for row in self.rows_on_screen(&self.search.scroll) {
-            let Some(ix) = super::similar::hit_at_row(row, similar) else {
+            let Some(ix) = layout.hit_at_row(row) else {
                 continue;
             };
             let Some(hit) = results.hits.get(ix) else {

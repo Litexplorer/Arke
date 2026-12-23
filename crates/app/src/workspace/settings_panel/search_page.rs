@@ -46,6 +46,7 @@ pub(super) fn search_default(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> An
             &[
                 (Scope::Here, Scope::Here.label()),
                 (Scope::Subfolders, Scope::Subfolders.label()),
+                (Scope::Both, Scope::Both.label()),
                 (Scope::Computer, Scope::Computer.label()),
             ],
             p.s.search_default,

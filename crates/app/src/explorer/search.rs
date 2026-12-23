@@ -24,8 +24,12 @@ pub(crate) struct Search {
     /// panel): shown in the box, applied with the first character, so until then the list stays
     /// the folder's (#795). `mode` is off meanwhile.
     pub(crate) waiting: Option<super::scope::Scope>,
-    /// Search scope is the whole PC (`mode` is also true; results come from the index).
-    pub(super) global: bool,
+    /// What runs while the box searches.
+    pub(super) run: Run,
+    /// The folder's own hits while [`Run::Both`] runs: the first block of the list.
+    pub(super) here: Option<SearchResults>,
+    /// This PC's hits while [`Run::Both`] runs: the block below the folder's.
+    pub(super) elsewhere: Option<SearchResults>,
     /// Root and include-hidden flag of the running walk. If neither changes, only the query is
     /// updated.
     pub(super) root: Option<(PathBuf, bool)>,
@@ -56,7 +60,9 @@ impl Search {
             service,
             mode: false,
             waiting: None,
-            global: false,
+            run: Run::default(),
+            here: None,
+            elsewhere: None,
             root: None,
             within: None,
             results: None,
@@ -79,7 +85,41 @@ impl Search {
         self.relevance = None;
         self.gone.clear();
         self.cursor = None;
-        self.global = false;
+        self.run = Run::Subfolders;
+        self.here = None;
+        self.elsewhere = None;
+    }
+}
+
+/// What runs while the box searches: what the scope panel picks (`scope::Scope`, which also names
+/// the folder's own items alone, searched by filtering rather than by a walk).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Run {
+    /// The folders below the one shown; the index stands in for the walk where it covers them
+    /// (#563).
+    #[default]
+    Subfolders,
+    /// This PC's index.
+    Computer,
+    /// Both, in one list: the folder's own hits first, then the rest of this PC
+    /// ([`arke_core::sections`]).
+    Both,
+}
+
+impl Run {
+    /// The folder's own search runs.
+    pub(crate) const fn subfolders(self) -> bool {
+        matches!(self, Self::Subfolders | Self::Both)
+    }
+
+    /// This PC's index is queried.
+    pub(crate) const fn computer(self) -> bool {
+        matches!(self, Self::Computer | Self::Both)
+    }
+
+    /// Both, so the list carries two blocks.
+    pub(crate) const fn both(self) -> bool {
+        matches!(self, Self::Both)
     }
 }
 
@@ -103,23 +143,29 @@ impl Explorer {
             self.search.end();
             self.reset_search_pick();
             self.pc_query.close();
+            // The card typing opened goes with the search it was typing into (Esc, Enter on a
+            // hit, a folder opened from the results): the box is the title row's again.
+            self.quick_search.open = false;
         }
         self.ensure_filtered(cx);
         self.resolve_cursor();
         cx.notify();
     }
 
-    /// Updates the subfolder search for the current query and folder. Rewalks only when the root or
-    /// hidden setting changes.
+    /// Updates the search for the current query and folder: the folders below it (rewalked only
+    /// when the root or hidden setting changes), this PC's index, or both.
     pub(super) fn update_search(&mut self, cx: &mut Context<Self>) {
         // A new query starts a new selection.
         self.reset_search_pick();
-        if self.search.global {
+        if self.search.run.computer() {
             self.run_global(cx);
+        }
+        if !self.search.run.subfolders() {
             return;
         }
         if self.nothing_to_search() {
             // No query means no walk; keep an existing walk so typing again doesn't restart it.
+            self.search.here = None;
             self.search.results = None;
             self.search.cursor = None;
             if self.search.root.is_some() {
@@ -178,19 +224,76 @@ impl Explorer {
 
     pub(super) fn handle_search(&mut self, results: SearchResults, cx: &mut Context<Self>) {
         if !self.search.mode
-            || self.search.global
+            || !self.search.run.subfolders()
             || results.generation != self.search.service.current_gen()
         {
             return;
         }
         if self.fall_back_to_similar(&results) {
+            self.search.here = None;
             self.search.results = None;
             self.search.cursor = None;
             self.reset_search_pick();
             cx.notify();
             return;
         }
+        if self.search.run.both() {
+            // One of the two: the list follows once both are in (or the other is already).
+            self.search.here = Some(self.without_gone(results));
+            self.merge_sections(Fresh::Query, cx);
+            cx.notify();
+            return;
+        }
         self.show_search_results(results, Fresh::Query);
+        cx.notify();
+    }
+
+    /// The two searches' last results in one list: the folder's own first, then this PC's
+    /// ([`arke_core::sections`]). One arriving before the other is listed alone until it does.
+    pub(super) fn merge_sections(&mut self, why: Fresh, cx: &mut Context<Self>) {
+        let here = self.search.here.take();
+        let elsewhere = self.search.elsewhere.take();
+        let Some(here) = here else {
+            // Nothing from the folder yet: this PC's alone, if it has arrived.
+            if let Some(results) = elsewhere {
+                self.show_search_results(results, why);
+            }
+            cx.notify();
+            return;
+        };
+        // Only the folder's half so far: shown as the search made it — its own root, paths
+        // relative to it — until this PC's arrives. Merging it alone would take the root away and
+        // leave the hits opening nothing.
+        let Some(pc) = elsewhere else {
+            let results = here.clone();
+            self.search.here = Some(here);
+            self.show_search_results(results, why);
+            cx.notify();
+            return;
+        };
+        let (hits, own) =
+            arke_core::sections::merge(&here, &pc, arke_core::sections::MAX_ELSEWHERE);
+        let merged = SearchResults {
+            generation: here.generation,
+            root: PathBuf::new(),
+            hits: Arc::new(hits),
+            // Each block keeps its own fuzzy hits at its end: the folder's are counted apart from
+            // this PC's so a list where nothing matches as typed says so (`SimilarRow::Only`).
+            similar: here.similar.saturating_add(pc.similar),
+            similar_here: here.similar,
+            here: own,
+            matched: here.matched.saturating_add(pc.matched),
+            scanned: here.scanned,
+            errors: here.errors,
+            searching: here.searching || pc.searching,
+            truncated: here.truncated || pc.truncated,
+            contents: here.contents,
+            read: here.read,
+        };
+        // Kept for the next update: the blocks themselves, not the merged list.
+        self.search.here = Some(here);
+        self.search.elsewhere = Some(pc);
+        self.show_search_results(merged, why);
         cx.notify();
     }
 
@@ -200,7 +303,18 @@ impl Explorer {
         self.search.relevance = None;
         if let Some(sort) = self.search.sort {
             self.search.relevance = Some(Arc::clone(&results.hits));
-            results.hits = Arc::new(similar::sort_hits(&results.hits, results.similar, sort));
+            if results.here > 0 {
+                // The two blocks of a merged list are sorted apart: each keeps its own fuzzy
+                // hits at its end.
+                let own = results.here.min(results.hits.len());
+                let own_similar = results.similar_here;
+                let pc_similar = results.similar.saturating_sub(results.similar_here);
+                let mut sorted = similar::sort_hits(&results.hits[..own], own_similar, sort);
+                sorted.extend(similar::sort_hits(&results.hits[own..], pc_similar, sort));
+                results.hits = Arc::new(sorted);
+            } else {
+                results.hits = Arc::new(similar::sort_hits(&results.hits, results.similar, sort));
+            }
         }
         results
     }
@@ -214,6 +328,29 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) {
         self.search.sort = arke_core::SearchSort::after_click(self.search.sort, column);
+        if self.search.run.both() {
+            // The two blocks are sorted apart, from the blocks themselves (`merge_sections`).
+            let at = self
+                .search
+                .cursor
+                .and_then(|ix| self.search.results.as_ref()?.hits.get(ix).cloned());
+            self.merge_sections(Fresh::Query, cx);
+            if let Some(hit) = at
+                && let Some(ix) = self
+                    .search
+                    .results
+                    .as_ref()
+                    .and_then(|r| r.hits.iter().position(|h| Arc::ptr_eq(h, &hit)))
+            {
+                self.search.cursor = Some(ix);
+                let row = self.search_row_of(ix);
+                self.search
+                    .scroll
+                    .scroll_to_item(row, ScrollStrategy::Nearest);
+            }
+            cx.notify();
+            return;
+        }
         let Some(results) = self.search.results.as_mut() else {
             cx.notify();
             return;
@@ -265,23 +402,41 @@ impl Explorer {
         }
         let gone = |hit: &arke_core::SearchHit| self.hit_gone(&results.root, hit);
         if results.hits.iter().any(|hit| gone(hit)) {
-            // The similar ones stay last and counted apart.
-            let split = results.hits.len().saturating_sub(results.similar);
-            results.similar = results.hits[split..]
+            let len = results.hits.len();
+            // Each block keeps its similar hits last: count the ones that stay, block by block.
+            let here = if results.here > 0 {
+                results.here.min(len)
+            } else {
+                len
+            };
+            let first_similar = here.saturating_sub(results.similar_here);
+            let pc_similar = results.similar.saturating_sub(results.similar_here);
+            let pc_last = len.saturating_sub(pc_similar).max(here);
+            let similar_here = results.hits[first_similar..here]
                 .iter()
                 .filter(|hit| !gone(hit))
                 .count();
+            let similar_pc = results.hits[pc_last..]
+                .iter()
+                .filter(|hit| !gone(hit))
+                .count();
+            let here_kept = results.hits[..here].iter().filter(|hit| !gone(hit)).count();
             let kept: Vec<_> = results
                 .hits
                 .iter()
                 .filter(|hit| !gone(hit))
                 .cloned()
                 .collect();
-            let dropped = results.hits.len() - kept.len();
+            let dropped = len - kept.len();
             results.matched = results
                 .matched
                 .saturating_sub(u32::try_from(dropped).unwrap_or(u32::MAX));
             results.hits = Arc::new(kept);
+            results.similar = similar_here.saturating_add(similar_pc);
+            results.similar_here = similar_here;
+            if results.here > 0 {
+                results.here = here_kept;
+            }
         }
         results
     }
