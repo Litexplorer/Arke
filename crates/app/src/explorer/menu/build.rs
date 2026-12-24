@@ -21,6 +21,7 @@ use super::{
 use crate::assets::Icon;
 use crate::explorer::drop_policy::{Choice, Offers, Transfer};
 use crate::explorer::enter::{as_folder, is_shortcut_file};
+use crate::explorer::ops::ActionSource;
 use crate::explorer::{Explorer, PendingDrop, ViewMode};
 use crate::settings::SettingsStore;
 
@@ -124,7 +125,7 @@ impl Explorer {
     /// `None` if any isn't in a cloud folder, for search results, or on a Windows without the
     /// Cloud Files API (`cldapi.dll`).
     pub(super) fn cloud_state(&self, targets: &[(PathBuf, bool)]) -> Option<bool> {
-        if self.search.mode
+        if self.action_source() != ActionSource::List
             || targets.is_empty()
             || !crate::platform::sys::cloud_files_available()
             || !targets.iter().all(|(p, _)| self.in_cloud(p))
@@ -140,16 +141,19 @@ impl Explorer {
     }
 
     pub(in crate::explorer) fn menu_targets(&self) -> Vec<(PathBuf, bool)> {
-        if self.search.mode {
-            return self.selected_hit_items();
+        match self.action_source() {
+            ActionSource::QuickSearch => self.quick_search_selected_items(),
+            ActionSource::Search => self.selected_hit_items(),
+            ActionSource::List => {
+                let (Some(model), Some(view)) = (self.model.as_ref(), self.view()) else {
+                    return Vec::new();
+                };
+                view.iter()
+                    .filter(|e| self.selection.contains(&e.name))
+                    .map(|e| (model.path.join(&*e.name), e.is_dir_like()))
+                    .collect()
+            }
         }
-        let (Some(model), Some(view)) = (self.model.as_ref(), self.view()) else {
-            return Vec::new();
-        };
-        view.iter()
-            .filter(|e| self.selection.contains(&e.name))
-            .map(|e| (model.path.join(&*e.name), e.is_dir_like()))
-            .collect()
     }
 
     /// Opens the menu at `position`; with Shift held, the extended one (Windows' Shift-only
@@ -164,7 +168,7 @@ impl Explorer {
         self.open_context_menu_with(position, extended, window, cx);
     }
 
-    fn open_context_menu_with(
+    pub(in crate::explorer) fn open_context_menu_with(
         &mut self,
         position: Point<Pixels>,
         extended: bool,
@@ -343,6 +347,10 @@ impl Explorer {
             add_rows(&mut entries, self.dual_toggle_items());
         }
         let mut menu = ContextMenu::new(position, entries, cx.focus_handle(), targets, Some(&**cx));
+        if self.action_source() == ActionSource::QuickSearch {
+            let back = self.quick_search_focus_handle(cx);
+            menu.set_back(back);
+        }
         menu.timeline.made = asked;
         menu.mark("Arke's rows built");
         // Shift held, as File Explorer: the Windows menu includes commands registered to show
@@ -762,7 +770,11 @@ impl Explorer {
         }
         // A shortcut may lead to a folder; whether it does is read when it is picked, not while
         // the menu opens (#875).
-        let folder_shortcut = single && !*is_dir && !self.search.mode && is_shortcut_file(path);
+        let spanned = matches!(
+            self.action_source(),
+            ActionSource::Search | ActionSource::QuickSearch
+        );
+        let folder_shortcut = single && !*is_dir && !spanned && is_shortcut_file(path);
         if all_folders || folder_shortcut {
             entries.push(item(
                 lab("open_tab", t!("menu.open_in_new_tab")),
@@ -861,7 +873,7 @@ impl Explorer {
             ));
         }
         // Search results may span folders, so compress is only offered in the normal list.
-        if !self.search.mode {
+        if !spanned {
             entries.push(MenuEntry::Separator);
             let zip = menu_name(&format!(
                 "{}.zip",
@@ -1085,6 +1097,12 @@ impl Explorer {
 
     /// Whether the menu target `path` is a symlink or junction (from the listing, no I/O).
     fn target_is_link(&self, path: &std::path::Path) -> bool {
+        if self.quick_search.open && self.quick_search_has_selection() {
+            return self
+                .quick_search_selected_hits()
+                .iter()
+                .any(|(at, hit)| at == path && hit.entry.is_link());
+        }
         if self.search.mode {
             return self
                 .selected_hits()

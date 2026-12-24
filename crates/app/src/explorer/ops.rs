@@ -471,6 +471,14 @@ pub(crate) fn typing_problem(text: &str) -> Option<NameError> {
 
 /// Problem that blocks Enter. Leading and trailing spaces are dropped on commit, and an empty
 /// name just cancels, so neither counts.
+/// Where the files an action works on come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ActionSource {
+    List,
+    Search,
+    QuickSearch,
+}
+
 pub(crate) fn commit_problem(text: &str) -> Option<NameError> {
     let name = text.trim();
     if name.is_empty() {
@@ -1971,21 +1979,40 @@ impl Explorer {
 
     /// Full paths of the selection (only visible items while filtering), with their names. In
     /// search mode, the selected results, which may be in different folders.
+    /// Which source the current item actions work on: quick search, the search page, or the
+    /// folder list.
+    pub(crate) fn action_source(&self) -> ActionSource {
+        if self.quick_search.open && self.quick_search_has_selection() {
+            ActionSource::QuickSearch
+        } else if self.search.mode {
+            ActionSource::Search
+        } else {
+            ActionSource::List
+        }
+    }
+
     pub(super) fn selected_targets(&self) -> Vec<(PathBuf, Arc<str>)> {
-        if self.search.mode {
-            return self
+        match self.action_source() {
+            ActionSource::QuickSearch => self
+                .quick_search_selected_hits()
+                .into_iter()
+                .map(|(path, hit)| (path, Arc::clone(&hit.entry.name)))
+                .collect(),
+            ActionSource::Search => self
                 .selected_hits()
                 .into_iter()
                 .map(|(path, hit)| (path, Arc::clone(&hit.entry.name)))
-                .collect();
+                .collect(),
+            ActionSource::List => {
+                let (Some(model), Some(view)) = (self.model.as_ref(), self.view()) else {
+                    return Vec::new();
+                };
+                view.iter()
+                    .filter(|e| self.selection.contains(&e.name))
+                    .map(|e| (model.path.join(&*e.name), Arc::clone(&e.name)))
+                    .collect()
+            }
         }
-        let (Some(model), Some(view)) = (self.model.as_ref(), self.view()) else {
-            return Vec::new();
-        };
-        view.iter()
-            .filter(|e| self.selection.contains(&e.name))
-            .map(|e| (model.path.join(&*e.name), Arc::clone(&e.name)))
-            .collect()
     }
 
     // ───────────────────────── Clipboard ─────────────────────────
@@ -2012,15 +2039,18 @@ impl Explorer {
         // Marked against the folder shown (where the names come from), so items inside expanded
         // tree folders dim too. Search results may come from several folders: the marks are for
         // the first one's, and only its items are marked.
-        let parent = if self.search.mode {
-            targets[0].0.parent().map(PathBuf::from)
-        } else {
+        let source = self.action_source();
+        let parent = if source == ActionSource::List {
             self.current_path().map(PathBuf::from)
+        } else {
+            targets[0].0.parent().map(PathBuf::from)
         }
         .unwrap_or_default();
         let names: HashSet<Arc<str>> = targets
             .iter()
-            .filter(|(path, _)| !self.search.mode || path.parent() == Some(parent.as_path()))
+            .filter(|(path, _)| {
+                source == ActionSource::List || path.parent() == Some(parent.as_path())
+            })
             .map(|(_, n)| Arc::clone(n))
             .collect();
         let files = ClipboardFiles {
@@ -2568,12 +2598,13 @@ impl Explorer {
     }
 
     fn delete(&mut self, recycle: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let source = self.action_source();
         let targets = self.selected_targets();
         if targets.is_empty() {
             return;
         }
         let (paths, names): (Vec<_>, Vec<_>) = targets.into_iter().unzip();
-        let reselect = (!self.search.mode).then(|| {
+        let reselect = (source == ActionSource::List).then(|| {
             let ix = self.place_once_gone(&names);
             (names, ix)
         });
@@ -2708,6 +2739,13 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.action_source() == ActionSource::QuickSearch {
+            if self.quick_search_renaming() {
+                return;
+            }
+            self.quick_search_start_rename(window, cx);
+            return;
+        }
         if self.search.mode {
             return;
         }
@@ -4101,6 +4139,8 @@ impl Explorer {
         }
         // Shelf items may have been moved or deleted.
         self.recheck_shelf(cx);
+        // Keep an open quick search panel in step with what changed on disk.
+        self.quick_search_refresh(cx);
         if let Some(id) = follow.job {
             if let Some(subject) = follow.subject.clone() {
                 crate::op_center::OpCenter::set_subject(cx, id, subject);
@@ -4209,6 +4249,7 @@ impl Explorer {
             let mut gone = removed_paths(op, &result);
             gone.extend(follow.merged.clone().filter(|_| follow.merged_gone));
             self.forget_search_hits(&gone, cx);
+            self.quick_search_forget(&gone, cx);
             // The sidebar's tree drops them now, not when a watcher gets round to it (#914).
             if !gone.is_empty() {
                 cx.emit(super::ExplorerEvent::PathsGone(gone));

@@ -2054,3 +2054,183 @@ fn the_hidden_hint_names_the_key_it_has_now(cx: &mut TestAppContext) {
         "no key, no hint: {cleared}"
     );
 }
+
+/// Typing opens the quick panel; Up/Down and Shift+Down select its hits, Ctrl+C copies them, Esc
+/// first drops the result selection and keeps the panel, and Delete deletes the selected hit
+/// without switching the main list.
+#[gpui::test]
+fn quick_search_selects_copies_and_deletes_hits(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    let dir_path = Path::new(r"C:\quick");
+    fs.insert_dir(
+        dir_path,
+        vec![
+            file("alpha.txt", 1),
+            file("beta.txt", 1),
+            file("gamma.txt", 1),
+        ],
+    );
+    let shell = Arc::new(FakeShell::default());
+    apply_to_fake_fs(&fs, &shell);
+    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:\quick");
+    wait_until(cx, &view, "load", loaded(r"C:\quick"));
+    wait_watcher(&fs, dir_path);
+
+    cx.simulate_input("txt");
+    wait_until(cx, &view, "three hits", |v| quick_hits(v).len() == 3);
+    let ordered = view.update(cx, |v, _| quick_hits(v));
+    let first = PathBuf::from(r"C:\quick").join(&ordered[0]);
+    let second = PathBuf::from(r"C:\quick").join(&ordered[1]);
+
+    cx.simulate_keystrokes("down");
+    view.update(cx, |v, _| {
+        assert_eq!(quick_selected_paths(v), [first.clone()]);
+        assert!(v.quick_search.open && !v.search.mode);
+        assert_eq!(
+            v.drag_paths(0),
+            [first.clone()],
+            "dragging the selected hit"
+        );
+    });
+    cx.simulate_keystrokes("shift-down");
+    view.update(cx, |v, _| {
+        assert_eq!(quick_selected_paths(v), [first.clone(), second.clone()]);
+    });
+
+    cx.simulate_keystrokes("ctrl-c");
+    wait_until(cx, &view, "files copied", |_| {
+        shell
+            .clipboard()
+            .is_some_and(|files| files.paths == [first.clone(), second.clone()])
+    });
+
+    // Esc drops the result selection only; the panel and its query stay.
+    cx.simulate_keystrokes("escape");
+    view.update(cx, |v, _| {
+        assert!(v.quick_search.open, "Esc keeps the panel");
+        assert!(quick_selected_paths(v).is_empty(), "selection cleared");
+        assert_eq!(v.quick_search.query, "txt");
+    });
+
+    // Select the first hit and delete it; the main list stays the folder.
+    cx.simulate_keystrokes("down delete");
+    wait_until(cx, &view, "delete runs", |_| !shell.ops().is_empty());
+    assert_eq!(
+        shell.ops(),
+        [crate::shell::FileOp::Delete {
+            paths: vec![first],
+            recycle: true,
+        }]
+    );
+    wait_until(cx, &view, "hit gone", |v| quick_hits(v).len() == 2);
+    view.update(cx, |v, _| {
+        assert!(v.quick_search.open, "the panel stays open");
+        assert!(!v.search.mode, "the main list never entered search mode");
+    });
+}
+
+/// Shift+F10 opens the selected hit's menu; without a selected hit it does nothing. The menu's
+/// rename command opens the inline rename box.
+#[gpui::test]
+fn quick_search_opens_menu_and_rename_for_selected_hits(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(
+        r"C:\quickmenu",
+        vec![file("alpha.txt", 1), file("beta.txt", 1)],
+    );
+    let shell = Arc::new(FakeShell::default());
+    apply_to_fake_fs(&fs, &shell);
+    let (view, cx) = setup(cx, fs, shell, r"C:\quickmenu");
+    wait_until(cx, &view, "load", loaded(r"C:\quickmenu"));
+
+    cx.simulate_input("txt");
+    wait_until(cx, &view, "two hits", |v| quick_hits(v).len() == 2);
+    cx.simulate_keystrokes("shift-f10");
+    assert!(
+        view.update(cx, |v, _| v.context_menu.open.is_none()),
+        "no selected hit, no menu"
+    );
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+
+    cx.simulate_keystrokes("down shift-f10");
+    let labels = view.update(cx, |v, _| v.context_menu.open.as_ref().map(|m| m.labels()));
+    let labels = labels.expect("menu opens on the selected hit");
+    let all = labels.join(" ");
+    assert!(all.contains(&*t!("menu.copy")), "{labels:?}");
+    assert!(all.contains(&*t!("menu.delete")), "{labels:?}");
+    assert!(all.contains(&*t!("menu.rename")), "{labels:?}");
+
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    view.update(cx, |v, _| assert!(v.context_menu.open.is_none()));
+
+    cx.simulate_keystrokes("f2");
+    view.update(cx, |v, _| {
+        assert!(
+            v.quick_search_renaming_for_test(),
+            "F2 opens the rename box"
+        );
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    view.update(cx, |v, _| {
+        assert!(!v.quick_search_renaming_for_test());
+        assert!(v.quick_search.open, "renaming left the panel open");
+    });
+}
+
+/// Right press opens the menu only on an already selected quick hit; an unselected row is left
+/// alone.
+#[gpui::test]
+fn quick_search_right_click_needs_selected_row(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(
+        r"C:\quickright",
+        vec![file("alpha.txt", 1), file("beta.txt", 1)],
+    );
+    let shell = Arc::new(FakeShell::default());
+    apply_to_fake_fs(&fs, &shell);
+    let (view, cx) = setup(cx, fs, shell, r"C:\quickright");
+    wait_until(cx, &view, "load", loaded(r"C:\quickright"));
+    cx.simulate_input("txt");
+    wait_until(cx, &view, "two hits", |v| quick_hits(v).len() == 2);
+
+    let event = || gpui::MouseDownEvent {
+        button: gpui::MouseButton::Right,
+        position: gpui::point(gpui::px(100.), gpui::px(100.)),
+        modifiers: gpui::Modifiers::default(),
+        click_count: 1,
+        first_mouse: false,
+    };
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.quick_search_right_press_for_test(0, &event(), window, cx);
+        });
+    });
+    view.update(cx, |v, _| {
+        assert!(v.context_menu.open.is_none(), "unselected row: no menu");
+        assert!(quick_selected_paths(v).is_empty());
+    });
+
+    cx.simulate_keystrokes("down");
+    let first = view.update(cx, |v, _| quick_selected_paths(v));
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.quick_search_right_press_for_test(1, &event(), window, cx);
+        });
+    });
+    view.update(cx, |v, _| {
+        assert!(v.context_menu.open.is_none(), "still no menu on row 1");
+        assert_eq!(quick_selected_paths(v), first);
+    });
+
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.quick_search_right_press_for_test(0, &event(), window, cx);
+        });
+    });
+    view.update(cx, |v, _| {
+        assert!(v.context_menu.open.is_some(), "selected row opens the menu");
+    });
+}

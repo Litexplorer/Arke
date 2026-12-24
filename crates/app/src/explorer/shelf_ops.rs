@@ -13,6 +13,9 @@ use crate::shelf::ShelfStore;
 impl Explorer {
     /// Selected items (or search results) with whether each is a folder.
     fn shelf_targets(&self) -> Vec<(PathBuf, bool)> {
+        if self.quick_search.open && self.quick_search_has_selection() {
+            return self.quick_search_selected_items();
+        }
         if self.search.mode {
             return self.selected_hit_items();
         }
@@ -90,6 +93,9 @@ impl Explorer {
     /// Paths dragged from item `ix` (see `drag_paths`) with whether each is a folder. Read from
     /// the list shown, so nested rows of the Details tree (named by relative path) count too.
     pub(crate) fn drag_items(&self, ix: usize) -> Vec<(PathBuf, bool)> {
+        if self.quick_search.open {
+            return self.quick_search_drag_items(ix);
+        }
         if self.search.mode {
             return self.search_drag_items(ix);
         }

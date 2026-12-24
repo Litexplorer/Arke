@@ -202,6 +202,9 @@ pub struct TextInput {
     /// Where the window was last told an input method's candidate window goes, while the box has
     /// the keyboard ([`Self::note_ime_caret`]).
     ime_caret: Option<Bounds<Pixels>>,
+    /// The owner's result list has a selection: Delete, Copy, Cut and the item-navigation keys
+    /// pass on to the owner's actions instead of editing the text.
+    yield_to_items: bool,
 }
 
 /// Steps kept for Undo.
@@ -335,6 +338,7 @@ impl TextInput {
             activation: None,
             max_len: None,
             ime_caret: None,
+            yield_to_items: false,
         }
     }
 
@@ -342,6 +346,11 @@ impl TextInput {
     /// from outside ([`Self::set_text`]) isn't cut.
     pub fn set_max_len(&mut self, units: usize) {
         self.max_len = Some(units);
+    }
+
+    /// The owner's result list has a selection: item actions take Delete, Cut, Copy and Up/Down.
+    pub fn set_yield_to_items(&mut self, yield_to_items: bool) {
+        self.yield_to_items = yield_to_items;
     }
 
     /// Make this a password field: content drawn as dots, copy and cut do nothing (passwords stay
@@ -641,6 +650,10 @@ impl TextInput {
     }
 
     fn select_all(&mut self, _: &SelectAll, window: &mut Window, cx: &mut Context<Self>) {
+        if self.yield_to_items {
+            cx.propagate();
+            return;
+        }
         self.move_to(0, window, cx);
         self.select_to(self.content.len(), window, cx);
     }
@@ -666,6 +679,10 @@ impl TextInput {
     }
 
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
+        if self.yield_to_items {
+            cx.propagate();
+            return;
+        }
         if self.selected_range.is_empty() {
             let next = self.next_boundary(self.cursor_offset());
             if self.cursor_offset() == next {
@@ -691,6 +708,10 @@ impl TextInput {
 
     /// Shift+F10 or the menu key: the edit menu under the caret, its first usable row chosen.
     fn open_menu_from_keyboard(&mut self, _: &OpenMenu, _: &mut Window, cx: &mut Context<Self>) {
+        if self.yield_to_items {
+            cx.propagate();
+            return;
+        }
         let position = match (self.last_bounds, self.last_layout.as_ref()) {
             (Some(bounds), _) if self.last_wrap.is_some() => {
                 let cursor = self.display_offset(self.cursor_offset());
@@ -718,6 +739,10 @@ impl TextInput {
     }
 
     fn menu_up(&mut self, _: &MenuUp, window: &mut Window, cx: &mut Context<Self>) {
+        if self.yield_to_items {
+            cx.propagate();
+            return;
+        }
         if self.menu.is_none() {
             if !self.move_by_row(false, false, window, cx) {
                 cx.propagate();
@@ -728,6 +753,10 @@ impl TextInput {
     }
 
     fn menu_down(&mut self, _: &MenuDown, window: &mut Window, cx: &mut Context<Self>) {
+        if self.yield_to_items {
+            cx.propagate();
+            return;
+        }
         if self.menu.is_none() {
             if !self.move_by_row(true, false, window, cx) {
                 cx.propagate();
@@ -738,10 +767,18 @@ impl TextInput {
     }
 
     fn select_up(&mut self, _: &SelectUp, window: &mut Window, cx: &mut Context<Self>) {
+        if self.yield_to_items {
+            cx.propagate();
+            return;
+        }
         self.select_to_end(false, window, cx);
     }
 
     fn select_down(&mut self, _: &SelectDown, window: &mut Window, cx: &mut Context<Self>) {
+        if self.yield_to_items {
+            cx.propagate();
+            return;
+        }
         self.select_to_end(true, window, cx);
     }
 
@@ -835,6 +872,10 @@ impl TextInput {
 
     /// Esc closes the edit menu first; only without one does it cancel the edit.
     fn cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
+        if self.yield_to_items && self.menu.is_none() {
+            cx.propagate();
+            return;
+        }
         if self.menu.take().is_some() {
             cx.notify();
             return;
@@ -1065,6 +1106,10 @@ impl TextInput {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        if self.yield_to_items && self.selected_range.is_empty() {
+            cx.propagate();
+            return;
+        }
         if !self.selected_range.is_empty() && !self.masked {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
@@ -1073,6 +1118,10 @@ impl TextInput {
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+        if self.yield_to_items && self.selected_range.is_empty() {
+            cx.propagate();
+            return;
+        }
         if !self.selected_range.is_empty() && !self.masked {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),

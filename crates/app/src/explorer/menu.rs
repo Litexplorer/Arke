@@ -109,6 +109,9 @@ pub(crate) fn bind_keys(cx: &mut App) {
         // Shift+Menu, like a right click with Shift held: the extended menu. Without it the key
         // did nothing (#795).
         KeyBinding::new("shift-menu", OpenExtendedContextMenu, Some("FileList")),
+        KeyBinding::new("shift-f10", OpenContextMenu, Some("QuickSearch")),
+        KeyBinding::new("menu", OpenContextMenu, Some("QuickSearch")),
+        KeyBinding::new("shift-menu", OpenExtendedContextMenu, Some("QuickSearch")),
         KeyBinding::new("up", MenuUp, menu),
         KeyBinding::new("down", MenuDown, menu),
         KeyBinding::new("home", MenuHome, menu),
@@ -1112,6 +1115,11 @@ impl ContextMenu {
             by_window: false,
             back: None,
         }
+    }
+
+    /// Sets the focus a quick-search menu goes back to when it closes.
+    pub(crate) fn set_back(&mut self, focus: gpui::FocusHandle) {
+        self.back = Some(focus);
     }
 
     /// Notes that the menu got to `mark`, and how long after it was made: what to look for when a

@@ -678,6 +678,10 @@ impl Explorer {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.action_source() == super::ops::ActionSource::QuickSearch {
+            self.quick_search_open_in_new_tab(cx);
+            return;
+        }
         let targets = self.menu_targets();
         if Self::open_folders_in_tabs(&targets, cx) {
             return;
@@ -764,6 +768,11 @@ impl Explorer {
 
     /// Full path of list item `ix` and whether it's a folder.
     pub(super) fn path_at(&self, ix: usize) -> Option<(PathBuf, bool)> {
+        if self.quick_search.open {
+            let results = self.quick_search.results.as_ref()?;
+            let hit = results.hits.get(ix)?;
+            return Some((results.root.join(&*hit.rel), hit.entry.is_dir_like()));
+        }
         if self.search.mode {
             let results = self.search.results.as_ref()?;
             let hit = results.hits.get(ix)?;

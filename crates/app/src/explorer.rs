@@ -209,6 +209,13 @@ actions!(
         CursorFirst,
         CursorLast,
         SelectAll,
+        QuickSearchPrev,
+        QuickSearchNext,
+        QuickSearchExtendPrev,
+        QuickSearchExtendNext,
+        QuickSearchCursorPrev,
+        QuickSearchCursorNext,
+        QuickSearchClear,
         /// Selects what isn't selected and deselects what is (no key by default, #879).
         InvertSelection,
         ToggleCursor,
@@ -293,7 +300,17 @@ pub(crate) fn bind_keys(cx: &mut App) {
     let list = Some("FileList");
     let root = Some("Explorer");
     let filter = Some("FilterBar");
+    let quick = Some("QuickSearch");
     cx.bind_keys([
+        KeyBinding::new("up", QuickSearchPrev, quick),
+        KeyBinding::new("down", QuickSearchNext, quick),
+        KeyBinding::new("shift-up", QuickSearchExtendPrev, quick),
+        KeyBinding::new("shift-down", QuickSearchExtendNext, quick),
+        KeyBinding::new("ctrl-up", QuickSearchCursorPrev, quick),
+        KeyBinding::new("ctrl-down", QuickSearchCursorNext, quick),
+        KeyBinding::new("escape", QuickSearchClear, quick),
+        KeyBinding::new("alt-enter", ShowProperties, quick),
+        KeyBinding::new("ctrl-enter", OpenInNewTab, quick),
         KeyBinding::new("up", SelectPrev, list),
         KeyBinding::new("down", SelectNext, list),
         KeyBinding::new("pageup", SelectPageUp, list),

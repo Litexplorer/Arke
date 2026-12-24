@@ -2661,6 +2661,13 @@ fn quick_hits(v: &Explorer) -> Vec<String> {
     v.quick_search_hits_for_test()
 }
 
+fn quick_selected_paths(v: &Explorer) -> Vec<PathBuf> {
+    v.quick_search_selected_items()
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect()
+}
+
 fn setup_workspace<'a>(
     cx: &'a mut TestAppContext,
     fs: Arc<FakeFs>,
