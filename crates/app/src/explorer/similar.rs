@@ -191,7 +191,11 @@ impl Explorer {
         Some((
             // The row closes the folder's own exact hits; this PC's block follows it.
             results.exact_end(),
-            if open { SimilarRow::Open } else { SimilarRow::Closed },
+            if open {
+                SimilarRow::Open
+            } else {
+                SimilarRow::Closed
+            },
         ))
     }
 

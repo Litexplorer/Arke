@@ -1867,12 +1867,11 @@ impl Explorer {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, e: &MouseDownEvent, window, cx| {
-                    // A press on the list puts the type-to-search card away and leaves its search
-                    // running: the results stay, the box goes back to the title row. A press on the
-                    // card itself never reaches here (it is drawn over the list, occluding it).
+                    // A press on the list closes the type-to-search panel and gives the keyboard
+                    // back to the list. A press on the panel itself never reaches here (it is drawn
+                    // over the list, occluding it).
                     if this.quick_search.open {
-                        this.quick_search.open = false;
-                        cx.notify();
+                        this.quick_search_close(cx);
                     }
                     window.focus(&this.list_focus, cx);
                     // Double click on empty space goes up (setting, off by default); presses on

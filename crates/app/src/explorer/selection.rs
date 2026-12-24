@@ -790,9 +790,8 @@ impl Explorer {
         } else {
             self.open_file(path, cx);
         }
-        // The type-to-search card has done its job. A file leaves the search running (opening a
-        // folder ended it above), and the box goes back to the title row with it.
-        self.quick_search.open = false;
+        // The type-to-search panel (if it opened this item) is done.
+        self.quick_search_close(cx);
     }
 
     /// Opens with the default app, in this view's sort order (Photos steps through the folder in
@@ -1332,9 +1331,9 @@ impl Explorer {
         }
     }
 
-    /// Type-to-search: a character typed in the list goes into the search box, which takes the keys
-    /// from then on and searches for it (Listary). The list's own type-ahead stays for what a
-    /// search can't cover yet: no folder listed (a disc still being read).
+    /// Type-to-search: a character typed in the list opens the independent quick search panel at
+    /// the bottom-right. The list keeps its folder, selection and scroll position; the panel
+    /// searches the folder and this PC in its own state.
     pub(super) fn type_to_search(
         &mut self,
         text: &str,
@@ -1346,25 +1345,11 @@ impl Explorer {
         if text == " " || self.model.is_none() {
             return self.type_ahead(text, held, cx);
         }
-        // Searching or filtering already: the box has the keys.
-        if self.search.mode || self.is_filtering() {
+        // Searching or filtering already, or the quick search panel has the keys.
+        if self.search.mode || self.is_filtering() || self.quick_search.open {
             return false;
         }
-        // Typing searches the folder and this PC at once (Listary). With nothing typed yet this
-        // only has the scope wait for the first character, which `write_query` puts in the box and
-        // so starts both searches from; Enter in the results ends them and puts the scope back, so
-        // a search after opening a hit asks again rather than filtering the folder alone.
-        if self.scope() != super::scope::Scope::Both {
-            self.set_scope(super::scope::Scope::Both, cx);
-        }
-        // The box it writes into is drawn over the list's corner, where the typing happened, not
-        // at the top of the window (Listary, `quick_search.rs`). The other ways into the box
-        // (Ctrl+F, the magnifier, Ctrl+K) keep it at the top.
-        self.quick_search.open = true;
-        self.write_query(text.to_owned(), None, true, window, cx);
-        // Typing searches: the scope panel stays closed (Alt+Down, or Enter in the empty box, open
-        // it).
-        self.panel.strip_open = false;
+        self.quick_search_open_with(text, window, cx);
         true
     }
 

@@ -442,6 +442,8 @@ pub(crate) struct Services {
 pub(crate) enum AppEvent {
     Io(IoEvent),
     Search(SearchResults),
+    /// Results of the type-to-search panel's folder walk (`quick_search.rs`).
+    QuickSearch(SearchResults),
     Places(Vec<Place>),
     /// Refreshed disk capacity: (root, (free, total)).
     DiskSpace(Vec<(PathBuf, (u64, u64))>),
@@ -1151,7 +1153,8 @@ pub(crate) struct Explorer {
     /// The search panel under the box: its filter menu, keyboard position and whether it is
     /// open (`scope.rs` keeps it).
     panel: scope::SearchPanel,
-    /// The card type-to-search types into, over the list's corner (`quick_search.rs` keeps it).
+    /// The independent type-to-search panel at the list's bottom-right (`quick_search.rs`
+    /// keeps it).
     pub(crate) quick_search: quick_search::QuickSearch,
     /// What is selected in the search results (#413), with the list's own [`Selection`].
     pub(crate) search_pick: search_select::SearchPick,
@@ -1485,6 +1488,13 @@ impl Explorer {
         let path_input = cx.new(|cx| TextInput::new(t!("path.placeholder").to_string(), cx));
         let input_focus = path_input.read(cx).focus_handle(cx);
         let filter_input = cx.new(|cx| TextInput::new(t!("filter.placeholder").to_string(), cx));
+        let quick_search_input =
+            cx.new(|cx| TextInput::new(t!("filter.placeholder").to_string(), cx));
+        let quick_search = quick_search::QuickSearch::new(
+            quick_search_input.clone(),
+            Arc::clone(&services.fs),
+            events_tx.clone(),
+        );
         // Thumbnail and system icon cache is shared app-wide; repaint when new images load.
         let media = MediaStore::global(&services, cx);
         let settings = SettingsStore::global(cx);
@@ -1505,6 +1515,7 @@ impl Explorer {
                 }
             }),
             cx.subscribe_in(&filter_input, window, Self::on_filter_event),
+            cx.subscribe_in(&quick_search_input, window, Self::on_quick_search_event),
             // Quick Look is a transient overlay: switching to another window closes it, so it's
             // never found still open (and taking over clicks) on return.
             cx.observe_window_activation(window, |this, window, cx| {
@@ -1589,7 +1600,7 @@ impl Explorer {
             filter_terms: Vec::new(),
             filter: filters::ListFilter::default(),
             panel: scope::SearchPanel::new(cx.focus_handle()),
-            quick_search: quick_search::QuickSearch::default(),
+            quick_search,
             search_pick: search_select::SearchPick::default(),
             similar: similar::Similar::new(),
             pc_query: scope::PcQuery::default(),

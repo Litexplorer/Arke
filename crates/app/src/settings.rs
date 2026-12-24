@@ -965,6 +965,11 @@ impl TableTime {
     }
 }
 
+/// Rows the type-to-search panel shows, its default and bounds.
+pub(crate) const QUICK_SEARCH_ROWS_DEFAULT: usize = 8;
+pub(crate) const QUICK_SEARCH_ROWS_MIN: usize = 1;
+pub(crate) const QUICK_SEARCH_ROWS_MAX: usize = 20;
+
 /// Every setting. Written by serde, read by `settings/read.rs`, which names each one.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[expect(
@@ -1014,6 +1019,9 @@ pub(crate) struct Settings {
     pub(crate) external_preview_switch: String,
     /// Where the search box searches when Ctrl+F opens it (#513).
     pub(crate) search_default: crate::explorer::scope::Scope,
+    /// How many rows the bottom-right type-to-search panel shows
+    /// ([`QUICK_SEARCH_ROWS_MIN`]..=[`QUICK_SEARCH_ROWS_MAX`]).
+    pub(crate) quick_search_rows: usize,
     /// Ctrl+T searches the whole PC. Needs an index, off by default.
     pub(crate) global_search: bool,
     /// Global search skips build and package cache folders (`node_modules`, Rust `target`, ...).
@@ -1386,6 +1394,7 @@ impl Default for Settings {
             external_preview: String::new(),
             external_preview_switch: String::new(),
             search_default: crate::explorer::scope::Scope::default(),
+            quick_search_rows: QUICK_SEARCH_ROWS_DEFAULT,
             global_search: false,
             search_network: Vec::new(),
             search_network_auto: true,
@@ -1534,6 +1543,12 @@ pub(crate) const NET_PLACES_MAX: usize = 6;
 const NET_PLACES_REMOVED_MAX: usize = 100;
 
 impl Settings {
+    /// Rows the type-to-search panel shows, clamped to its bounds.
+    pub(crate) fn quick_search_rows_count(&self) -> usize {
+        self.quick_search_rows
+            .clamp(QUICK_SEARCH_ROWS_MIN, QUICK_SEARCH_ROWS_MAX)
+    }
+
     /// Default sort from settings.
     pub(crate) fn default_sort(&self) -> SortSpec {
         SortSpec::by(
@@ -2418,6 +2433,7 @@ fn decode(bytes: &[u8]) -> serde_json::Result<Settings> {
     for migrate in MIGRATIONS.iter().skip(from) {
         migrate(&mut settings, bytes);
     }
+    settings.quick_search_rows = settings.quick_search_rows_count();
     // A file from a later version (a higher number) loads as this version understands it and
     // keeps its number when saved here, so that version doesn't run its migrations again on
     // settings it already migrated (its own are kept in `other`). The fields this version knows
@@ -4902,5 +4918,32 @@ mod tests {
             serde_json::json!([1, 2])
         );
         assert_eq!(settings.remote_places[1].other["label"], "A");
+    }
+    /// The quick search row count stays inside its bounds when a settings file has another
+    /// number, and its default is the configured one.
+    #[test]
+    fn quick_search_rows_load_clamped_to_bounds() {
+        let low = decode(br#"{"quick_search_rows": 0}"#).unwrap();
+        assert_eq!(low.quick_search_rows, QUICK_SEARCH_ROWS_MIN);
+        assert_eq!(low.quick_search_rows_count(), QUICK_SEARCH_ROWS_MIN);
+        let high = decode(br#"{"quick_search_rows": 99}"#).unwrap();
+        assert_eq!(high.quick_search_rows, QUICK_SEARCH_ROWS_MAX);
+        assert_eq!(high.quick_search_rows_count(), QUICK_SEARCH_ROWS_MAX);
+        let settings = Settings {
+            quick_search_rows: 12,
+            ..Settings::default()
+        };
+        let saved = serde_json::to_value(&settings).unwrap();
+        assert_eq!(saved["quick_search_rows"], 12);
+        assert_eq!(
+            decode(br#"{"quick_search_rows": 12}"#)
+                .unwrap()
+                .quick_search_rows,
+            12
+        );
+        assert_eq!(
+            Settings::default().quick_search_rows,
+            QUICK_SEARCH_ROWS_DEFAULT
+        );
     }
 }

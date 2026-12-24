@@ -3365,6 +3365,54 @@ settings.search_default_desc:
   it: Da dove parte una casella di ricerca vuota, in qualunque modo vi si acceda
   pl: Od czego zaczyna się puste pole wyszukiwania, niezależnie od sposobu jego otwarcia
   uk: Звідки починається порожнє поле пошуку, незалежно від способу входу в нього
+settings.quick_search_rows:
+  en: Type-to-search rows
+  zh-TW: 即打即搜結果列數
+  zh-CN: 即打即搜结果行数
+  de: Zeilen der Sofortsuche
+  es: Filas de la búsqueda al escribir
+  pt-BR: Linhas da pesquisa ao digitar
+  ja: 入力検索の行数
+  ru: "Строки быстрого поиска"
+  fr: "Lignes de la recherche au clavier"
+  ko: "즉시 검색 행 수"
+  th: "จำนวนแถวของผลการค้นหา"
+  vi: Số dòng của tìm kiếm tức thì
+  it: Righe della ricerca immediata
+  pl: Wiersze wyszukiwania natychmiastowego
+  uk: Рядки миттєвого пошуку
+settings.quick_search_rows_desc:
+  en: How many result rows the bottom-right search panel shows (1–20)
+  zh-TW: 右下角搜尋面板顯示的候選結果列數（1–20）
+  zh-CN: 右下角搜索面板显示的候选结果行数（1–20）
+  de: Wie viele Ergebniszeilen das Suchfeld unten rechts anzeigt (1–20)
+  es: Cuántas filas de resultados muestra el panel inferior derecho (1–20)
+  pt-BR: Quantas linhas de resultados o painel no canto inferior direito mostra (1–20)
+  ja: 右下の検索パネルに表示する候補の行数（1–20）
+  ru: "Сколько строк результатов показывает панель внизу справа (1–20)"
+  fr: "Nombre de lignes de résultats affichées par le panneau en bas à droite (1–20)"
+  ko: "오른쪽 아래 검색 패널에 표시할 결과 행 수(1–20)"
+  th: "จำนวนแถวผลลัพธ์ที่แผงค้นหามุมขวาล่างแสดง (1–20)"
+  vi: Số dòng kết quả mà bảng tìm kiếm ở góc dưới bên phải hiển thị (1–20)
+  it: Quante righe di risultati mostra il pannello in basso a destra (1–20)
+  pl: Ile wierszy wyników pokazuje panel w prawym dolnym rogu (1–20)
+  uk: Скільки рядків результатів показує панель у правому нижньому куті (1–20)
+settings.quick_search_rows_value:
+  en: "%{count} rows"
+  zh-TW: "%{count} 列"
+  zh-CN: "%{count} 行"
+  de: "%{count} Zeilen"
+  es: "%{count} filas"
+  pt-BR: "%{count} linhas"
+  ja: "%{count} 行"
+  ru: "Строк: %{count}"
+  fr: "%{count} lignes"
+  ko: "%{count}행"
+  th: "%{count} แถว"
+  vi: "%{count} dòng"
+  it: "%{count} righe"
+  pl: "Wiersze: %{count}"
+  uk: "Рядків: %{count}"
 settings.search_history:
   en: "Put what you open first"
   zh-TW: "常用的排前面"

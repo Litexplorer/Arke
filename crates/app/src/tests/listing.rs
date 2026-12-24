@@ -96,29 +96,31 @@ fn keyboard_navigation_typeahead_and_history(cx: &mut TestAppContext) {
         Some("docs")
     );
 
-    // Typing searches instead of jumping to a matching file: the letters go into the search box,
-    // which takes the keys from then on, and the folder and this PC are searched at once.
+    // Typing opens the independent panel instead of switching the list: the letters go into the
+    // panel's own box, the main list keeps its folder, and the folder is searched in the panel.
     cx.simulate_keystrokes("b r");
     view.update(cx, |v, _| {
-        assert!(v.search.mode, "typing in the list searches");
-        assert_eq!(v.query, "br", "both letters went into the box");
-        assert_eq!(v.scope(), crate::explorer::scope::Scope::Both);
+        assert!(v.quick_search.open, "typing opens the search panel");
+        assert_eq!(
+            v.quick_search.query, "br",
+            "both letters went into the panel"
+        );
+        assert!(!v.search.mode, "the main list stays the folder");
+        assert!(v.query.is_empty(), "the top search box is untouched");
+        assert_eq!(names(v).len(), 4, "the folder is still listed");
     });
     wait_until(cx, &view, "the files with br", |v| {
-        final_hits(v) == ["bravo.txt"]
+        quick_hits(v) == ["bravo.txt"]
     });
-    // Esc leaves the search: the folder's own list is back, with every item in it, and the keys
-    // with the list.
+    // Esc closes the panel: the folder's list stayed all along, and the keys go back to it.
     cx.simulate_keystrokes("escape");
-    view.update_in(cx, |v, window, cx| {
-        let list = gpui::Focusable::focus_handle(v, cx);
-        window.focus(&list, cx);
-    });
     cx.run_until_parked();
     view.update(cx, |v, _| {
-        assert!(!v.search.mode, "Esc ends the search");
-        assert!(v.query.is_empty(), "and clears the box");
-        assert_eq!(names(v).len(), 4, "the folder is listed again");
+        assert!(!v.quick_search.open, "Esc closes the panel");
+        assert!(v.quick_search.query.is_empty(), "and clears its box");
+        assert!(!v.search.mode, "the list never entered search mode");
+        assert!(v.query.is_empty(), "the top search box stays empty");
+        assert_eq!(names(v).len(), 4, "the folder is still listed");
     });
 
     cx.simulate_keystrokes("home enter");
@@ -163,12 +165,15 @@ fn a_typed_letter_counts_once(cx: &mut TestAppContext) {
     wait_until(cx, &view, "load", loaded(r"C:\once"));
     cx.simulate_keystrokes("b");
     view.update(cx, |v, _| {
-        assert_eq!(v.query, "b", "the letter counts once, not twice");
-        assert!(v.search.mode, "typing in the list searches");
-        assert_eq!(v.scope(), crate::explorer::scope::Scope::Both);
+        assert_eq!(
+            v.quick_search.query, "b",
+            "the letter counts once, not twice"
+        );
+        assert!(v.quick_search.open, "typing opens the panel");
+        assert!(!v.search.mode, "the main list stays the folder");
     });
     wait_until(cx, &view, "the names with b", |v| {
-        let mut hits = final_hits(v);
+        let mut hits = quick_hits(v);
         hits.sort();
         hits == ["beta.txt", "bravo.txt"]
     });
@@ -206,20 +211,21 @@ fn a_space_typed_as_a_character_opens_quick_look(cx: &mut TestAppContext) {
     // letter of the query, not the Space key.
     cx.simulate_keystrokes("a");
     assert!(
-        view.update(cx, |v, _| v.search.mode && v.query == "a"),
-        "the letter went into the box"
+        view.update(cx, |v, _| v.quick_search.open
+            && v.quick_search.query == "a"),
+        "the letter opened the panel"
     );
-    // The list's own text input takes nothing while the box searches (the box has the keys), so
-    // the character never reaches Quick Look.
+    // The list's own text input takes nothing while the panel has the keys, so the character never
+    // reaches Quick Look.
     space(cx);
     assert!(!view.update(cx, |v, _| v.quick_look.open), "no Quick Look");
     cx.simulate_input(" c");
     assert!(!view.update(cx, |v, _| v.quick_look.open), "no Quick Look");
     view.update(cx, |v, _| {
-        assert_eq!(v.query, "a c", "the space is a letter")
+        assert_eq!(v.quick_search.query, "a c", "the space is a letter")
     });
     wait_until(cx, &view, "the file with the space", |v| {
-        final_hits(v) == ["a c.txt"]
+        quick_hits(v) == ["a c.txt"]
     });
 }
 
@@ -285,6 +291,7 @@ fn an_input_method_selects_on_commit(cx: &mut TestAppContext) {
     view.update(cx, |v, _| {
         assert!(v.query.is_empty(), "nothing was typed");
         assert!(!v.search.mode, "and nothing is searched");
+        assert!(!v.quick_search.open, "and the panel stays closed");
     });
     assert_eq!(
         view.update(cx, |v, _| selected_name(v)).as_deref(),
@@ -301,12 +308,12 @@ fn an_input_method_selects_on_commit(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(cx.debug_bounds("list-ime-composition").is_none());
     view.update(cx, |v, _| {
-        assert!(v.search.mode, "the committed text searches");
-        assert_eq!(v.query, "\u{6587}\u{6863}");
-        assert_eq!(v.scope(), crate::explorer::scope::Scope::Both);
+        assert!(v.quick_search.open, "the committed text opens the panel");
+        assert_eq!(v.quick_search.query, "\u{6587}\u{6863}");
+        assert!(!v.search.mode, "the main list stays the folder");
     });
     wait_until(cx, &view, "the committed text found", |v| {
-        final_hits(v) == ["\u{6587}\u{6863}.txt"]
+        quick_hits(v) == ["\u{6587}\u{6863}.txt"]
     });
 }
 
@@ -327,17 +334,20 @@ fn a_character_the_keys_leave_reaches_type_ahead(cx: &mut TestAppContext) {
     wait_until(cx, &view, "load", loaded(r"C:\altgr"));
     cx.simulate_keystrokes("ctrl-alt-l->\u{142}");
     view.update(cx, |v, _| {
-        assert_eq!(v.query, "\u{142}", "the character reached the box");
-        assert!(v.search.mode, "and searches");
+        assert!(v.quick_search.open, "the character opened the panel");
+        assert_eq!(
+            v.quick_search.query, "\u{142}",
+            "the character reached the box"
+        );
+        assert!(!v.search.mode, "the main list stays the folder");
     });
     wait_until(cx, &view, "the name with the letter", |v| {
-        final_hits(v) == ["\u{142}\u{f3}d\u{17a}.txt"]
+        quick_hits(v) == ["\u{142}\u{f3}d\u{17a}.txt"]
     });
 }
 
-/// Typing what no name starts with plays the system's default sound, as in File Explorer (#1693):
-/// once per key, not while a name matches, not for a key held down, and not for what is typed into
-/// the filter and search boxes.
+/// Typing in the list opens the type-to-search panel without the type-ahead's sound, and the
+/// filter and search boxes take any text without one too.
 #[gpui::test]
 fn a_key_no_name_matches_beeps(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
@@ -348,26 +358,15 @@ fn a_key_no_name_matches_beeps(cx: &mut TestAppContext) {
     let beeps = || shell.beeps.load(Ordering::Relaxed);
 
     cx.simulate_keystrokes("b");
-    assert_eq!(beeps(), 0, "beta.txt matches");
-    cx.simulate_keystrokes("x");
-    assert_eq!(beeps(), 1, "nothing starts with it");
-    cx.simulate_keystrokes("y");
-    assert_eq!(beeps(), 2, "nor with another key after it");
-    assert_eq!(
-        view.update(cx, |v, _| selected_name(v)).as_deref(),
-        Some("beta.txt"),
-        "the selection stays"
-    );
-    cx.simulate_event(gpui::KeyDownEvent {
-        keystroke: gpui::Keystroke {
-            modifiers: gpui::Modifiers::default(),
-            key: "y".into(),
-            key_char: Some("y".into()),
-        },
-        is_held: true,
-        prefer_character_input: false,
+    view.update(cx, |v, _| {
+        assert!(v.quick_search.open, "typing opens the panel");
+        assert_eq!(v.quick_search.query, "b");
+        assert_eq!(selected_name(v), None, "the list selection stays as it was");
     });
-    assert_eq!(beeps(), 2, "one press is one sound");
+    assert_eq!(beeps(), 0, "typing into the panel doesn't beep");
+    cx.simulate_keystrokes("x y");
+    view.update(cx, |v, _| assert_eq!(v.quick_search.query, "bxy"));
+    assert_eq!(beeps(), 0, "the panel takes text without a sound");
 
     cx.dispatch_action(FocusFilter);
     cx.simulate_input("zz");
@@ -375,7 +374,7 @@ fn a_key_no_name_matches_beeps(cx: &mut TestAppContext) {
     cx.dispatch_action(FocusSearch);
     cx.simulate_input("zz");
     cx.run_until_parked();
-    assert_eq!(beeps(), 2, "the boxes take any text");
+    assert_eq!(beeps(), 0, "the boxes take any text");
 }
 
 #[gpui::test]
@@ -1793,12 +1792,13 @@ fn a_localized_folder_sorts_jumps_and_renames_by_its_shown_name(cx: &mut TestApp
         loaded(r"C:\u")(v) && names(v) == ["Documents", "Alpha", "Beta"]
     });
 
-    // Typing searches by the shown name: what was typed is in the box and the folder is a hit.
+    // Typing opens the panel without switching the list.
     cx.simulate_input("aar");
     cx.run_until_parked();
     view.update(cx, |v, _| {
-        assert!(v.search.mode, "typing searches");
-        assert_eq!(v.query, "aar");
+        assert!(v.quick_search.open, "typing opens the panel");
+        assert_eq!(v.quick_search.query, "aar");
+        assert!(!v.search.mode, "the main list stays the folder");
     });
     // (The search walks the names on disk: "Documents" is a hit, the desktop.ini's "Aardvark"
     // is not. The list's own jump by the shown name went with type-ahead.)

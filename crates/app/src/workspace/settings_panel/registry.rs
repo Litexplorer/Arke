@@ -1208,6 +1208,21 @@ pub(super) static ROWS: &[Row] = &[
     .words(&["ctrl+f"])
     .holds(plain!(search_default, |s| s.search_default.label())),
     Row::new(
+        (P::Search, G::SearchTop, 30),
+        "quick-search-rows",
+        "settings.quick_search_rows",
+        search_page::quick_search_rows,
+    )
+    .sub()
+    .words(&["listary", "panel", "rows", "results", "type to search"])
+    .holds(plain!(quick_search_rows, |s| Cow::Owned(
+        t!(
+            "settings.quick_search_rows_value",
+            count = s.quick_search_rows_count()
+        )
+        .into_owned()
+    ))),
+    Row::new(
         (P::Search, G::Index, 5),
         "index-status",
         "settings.index_status",

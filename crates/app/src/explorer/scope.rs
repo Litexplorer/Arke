@@ -232,7 +232,7 @@ pub(crate) enum Scope {
 }
 
 impl Scope {
-    const ALL: [Self; 4] = [Self::Here, Self::Subfolders, Self::Both, Self::Computer];
+    pub(super) const ALL: [Self; 4] = [Self::Here, Self::Subfolders, Self::Both, Self::Computer];
 
     pub(crate) fn label(self) -> Cow<'static, str> {
         match self {
@@ -255,7 +255,7 @@ impl Scope {
 
 /// Convert index hits to search results: empty root, full path in `rel` (`root.join(rel)` is the
 /// path). Similar hits, when looked for, come after the exact ones (#396).
-fn to_results(found: Found, generation: arke_core::service::Gen) -> SearchResults {
+pub(super) fn to_results(found: Found, generation: arke_core::service::Gen) -> SearchResults {
     let similar = found.similar.as_ref().map_or(0, Vec::len);
     let hits: Vec<Arc<SearchHit>> = found
         .exact
@@ -815,7 +815,8 @@ impl Explorer {
                     full(found.exact.len()),
                     full(found.similar.as_ref().map_or(0, Vec::len)),
                 );
-                let results = this.without_gone(to_results(found, this.search.service.current_gen()));
+                let results =
+                    this.without_gone(to_results(found, this.search.service.current_gen()));
                 let why = match ask {
                     Ask::Typed => Fresh::Query,
                     Ask::Changed => Fresh::Changed,
@@ -1332,7 +1333,7 @@ impl Explorer {
 
     /// One segment of the scope row; `at`: the keyboard is on it; `key`: the shortcut that picks
     /// it, which a screen reader gets as the segment's key shortcut (#1033).
-    fn scope_segment(
+    pub(super) fn scope_segment(
         scope: Scope,
         on: bool,
         at: bool,

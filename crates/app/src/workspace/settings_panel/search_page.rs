@@ -18,7 +18,7 @@ use super::rows::{
 };
 use super::{Page, SettingsPanel};
 use crate::assets::Icon;
-use crate::settings::Settings;
+use crate::settings::{QUICK_SEARCH_ROWS_MAX, QUICK_SEARCH_ROWS_MIN, Settings, SettingsStore};
 use crate::theme;
 
 /// What a button does to the settings when clicked.
@@ -54,6 +54,59 @@ pub(super) fn search_default(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> An
             p.ui,
         ),
     )
+}
+
+/// How many result rows the bottom-right type-to-search panel shows, bounded to the setting's
+/// limits. The minus and plus buttons stop at either end.
+pub(super) fn quick_search_rows(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
+    let rows = p.s.quick_search_rows_count();
+    let dec = crate::components::Button::new("quick-search-rows-dec", "−")
+        .in_row()
+        .key_stop()
+        .disabled(rows <= QUICK_SEARCH_ROWS_MIN)
+        .on_click(|_, _, cx| step_quick_search_rows(-1, cx))
+        .into_any_element();
+    let inc = crate::components::Button::new("quick-search-rows-inc", "+")
+        .in_row()
+        .key_stop()
+        .disabled(rows >= QUICK_SEARCH_ROWS_MAX)
+        .on_click(|_, _, cx| step_quick_search_rows(1, cx))
+        .into_any_element();
+    let value = div()
+        .min_w(theme::s_24())
+        .flex()
+        .justify_center()
+        .text_size(theme::fs_12())
+        .text_color(theme::text_muted())
+        .child(t!("settings.quick_search_rows_value", count = rows).into_owned());
+    let control = div()
+        .flex()
+        .items_center()
+        .gap(theme::s_4())
+        .child(dec)
+        .child(value)
+        .child(inc)
+        .into_any_element();
+    sub_row_with(
+        t!("settings.quick_search_rows"),
+        Some(t!("settings.quick_search_rows_desc")),
+        control,
+    )
+}
+
+/// Moves the type-to-search row count by `delta`, stopping at its bounds.
+fn step_quick_search_rows(delta: isize, cx: &mut App) {
+    let current = SettingsStore::global(cx)
+        .read(cx)
+        .settings
+        .quick_search_rows_count();
+    let next = (current as isize + delta).clamp(
+        QUICK_SEARCH_ROWS_MIN as isize,
+        QUICK_SEARCH_ROWS_MAX as isize,
+    ) as usize;
+    if next != current {
+        set(cx, |st| st.quick_search_rows = next);
+    }
 }
 
 pub(super) fn skip_build(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {

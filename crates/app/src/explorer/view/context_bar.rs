@@ -61,30 +61,23 @@ impl Explorer {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        // While the type-to-search card holds the box (`quick_search.rs`), the box drawn here is
-        // the box at rest: its placeholder, no highlight, none of its buttons — what is searched
-        // for is the card's to show. It takes no press and no key either: a press here would focus
-        // the input the card holds and edit the search from the top of the window again.
-        let in_card = self.quick_search.open && self.search.mode;
-        let focused = state == layout::SearchBox::Typing && !in_card;
-        let active = !in_card
-            && (!self.query.is_empty() || self.search.mode || self.search.waiting.is_some());
+        let focused = state == layout::SearchBox::Typing;
+        let active = !self.query.is_empty() || self.search.mode || self.search.waiting.is_some();
         let collapsed = !in_path && width <= theme::h_ctl();
         // Not in use but holding text: it shows from its start and ends in "…"; the tooltip has
         // all of it.
-        let summary = !focused && !collapsed && !self.query.is_empty() && !in_card;
+        let summary = !focused && !collapsed && !self.query.is_empty();
         // The text after the tokens.
         let typed = SharedString::from(self.filter_input.read(cx).text().to_owned());
         let counted = !self.filter_terms.is_empty()
             && !self.tokens_fit(width, self.search_chrome_width(window), window, cx);
-        let tokens = if collapsed || in_card {
+        let tokens = if collapsed {
             None
         } else {
             self.render_tokens(counted, cx)
         };
-        // In the path box the scope chip leads, always shown, and opens the search panel (not
-        // while the card holds the box: it opens the panel under the real box, in the card).
-        let lead_chip = if in_path && !in_card {
+        // In the path box the scope chip leads, always shown, and opens the search panel.
+        let lead_chip = if in_path {
             self.render_scope_chip(focused, true, cx)
         } else {
             None
@@ -113,9 +106,7 @@ impl Explorer {
                 }),
             )
             .w_full()
-            .when(!in_card, |d| {
-                Self::search_box_presses(d, collapsed, summary, !in_path, cx)
-            })
+            .map(|d| Self::search_box_presses(d, collapsed, summary, !in_path, cx))
             .overflow_hidden()
             .when(collapsed, |d| {
                 d.tooltip_below(if self.query.is_empty() {
@@ -168,19 +159,18 @@ impl Explorer {
                                 .child(self.search_summary_measure())
                                 .child(typed)
                         })
-                        .when(in_card, |d| d.child(self.idle_stand_in(cx)))
-                        .when(!in_card && !summary, |d| d.child(self.filter_input.clone())),
+                        .when(!summary, |d| d.child(self.filter_input.clone())),
                 )
             })
-            .when(!in_card && !self.query.is_empty() && !collapsed && !in_path, |d| {
+            .when(!self.query.is_empty() && !collapsed && !in_path, |d| {
                 d.child(Self::filter_clear(cx))
             })
             // Scope other than "this folder": show it on the right.
-            .when(!in_card && !collapsed && !in_path, |d| {
+            .when(!collapsed && !in_path, |d| {
                 d.children(self.render_scope_chip(focused, false, cx))
             })
             // In the path box: the × that clears the search and brings the path back.
-            .when(in_path && !in_card, |d| d.child(Self::path_search_close(cx)));
+            .when(in_path, |d| d.child(Self::path_search_close(cx)));
         let filter_box = Self::bind_scope_actions(filter_box, cx);
         div()
             .relative()
@@ -199,20 +189,6 @@ impl Explorer {
                     && !self.filter_input.read(cx).menu_open(),
                 |d| d.child(self.render_scope_strip(width, window, cx)),
             )
-    }
-
-    /// What the box shows while the type-to-search card holds the input: its idle placeholder, as
-    /// plain text of the box's height, taking neither a click nor a key. The query is the card's
-    /// (`quick_search.rs`), and the box here looks as it does with nothing searched.
-    fn idle_stand_in(&self, cx: &App) -> impl IntoElement {
-        div()
-            .h(theme::h_ctl())
-            .flex()
-            .items_center()
-            .min_w_0()
-            .truncate()
-            .text_color(theme::text_subtle())
-            .child(self.filter_placeholder(&rust_i18n::locale(), false, cx))
     }
 
     /// The × in the filter box: clear the text and go back to "this folder".

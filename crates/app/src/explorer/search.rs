@@ -143,9 +143,7 @@ impl Explorer {
             self.search.end();
             self.reset_search_pick();
             self.pc_query.close();
-            // The card typing opened goes with the search it was typing into (Esc, Enter on a
-            // hit, a folder opened from the results): the box is the title row's again.
-            self.quick_search.open = false;
+            self.quick_search_close(cx);
         }
         self.ensure_filtered(cx);
         self.resolve_cursor();
@@ -210,7 +208,7 @@ impl Explorer {
     /// when those settings are on) is not in the first level either. While another listing is
     /// on its way (a setting just changed what it holds) there is none, and the index or the
     /// walk gives the first level as before.
-    fn root_listing(&self, root: &Path) -> Option<arke_core::RootListing> {
+    pub(super) fn root_listing(&self, root: &Path) -> Option<arke_core::RootListing> {
         if self.pending.is_some()
             || self.display.hidden_rules != arke_core::entry::hidden_rules_version()
         {

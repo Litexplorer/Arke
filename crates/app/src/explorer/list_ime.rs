@@ -91,6 +91,7 @@ impl Explorer {
         self.model.is_some()
             && !self.search.mode
             && !self.is_filtering()
+            && !self.quick_search.open
             && !self.confirm_dialog.is_open()
     }
 

@@ -186,6 +186,7 @@ impl Explorer {
                 self.select_in_folder(&dir, names, cx);
             }
             AppEvent::Search(results) => self.handle_search(results, cx),
+            AppEvent::QuickSearch(results) => self.handle_quick_search(results, cx),
             AppEvent::ClipboardSet {
                 result,
                 cut,
