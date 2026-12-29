@@ -31,10 +31,9 @@ use gpui::{
     AnyElement, ClickEvent, Context, MouseButton, MouseDownEvent, Pixels, ScrollStrategy,
     SharedString, Window, div, prelude::*, px, svg,
 };
-use rust_i18n::t;
 
 use super::groups::Groups;
-use super::{Explorer, Step};
+use super::{Explorer, Landing, Step};
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
 use crate::theme;
@@ -83,17 +82,6 @@ pub(crate) fn sort_hits(
     let mut out = arke_core::sort_search_hits(&hits[..split], sort);
     out.extend(arke_core::sort_search_hits(&hits[split..], sort));
     out
-}
-
-/// What a cursor key does with the selection when it lands on a hit.
-#[derive(Clone, Copy)]
-enum Landing {
-    /// Selects only the hit.
-    Select,
-    /// Shift: extends the selection to the hit.
-    Extend,
-    /// Ctrl: leaves the selection as it is.
-    Cursor,
 }
 
 /// "Similar results"' own state: the query text it was opened for, the text nothing matched as
