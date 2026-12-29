@@ -328,6 +328,8 @@ impl Explorer {
             truncated: here.truncated || pc.truncated,
             contents: here.contents,
             read: here.read,
+                    unread: here.unread.saturating_add(pc.unread),
+                    missing: here.missing.saturating_add(pc.missing),
         };
         // Kept for the next update: the blocks themselves, not the merged list.
         self.search.here = Some(here);

@@ -22,7 +22,6 @@ use gpui::{
     MouseDownEvent, Pixels, SharedString, Task, Window, anchored, deferred, div, point, prelude::*,
     svg,
 };
-use rust_i18n::t;
 
 use super::dnd::{DragPreview, DraggedFiles};
 use super::ops::OpFollowUp;
@@ -657,6 +656,8 @@ impl Explorer {
                     truncated: here.truncated || pc.truncated,
                     contents: here.contents,
                     read: here.read,
+                    unread: here.unread.saturating_add(pc.unread),
+                    missing: here.missing.saturating_add(pc.missing),
                     similar,
                     similar_here: here.similar,
                     here: own,
@@ -1011,14 +1012,13 @@ impl Explorer {
         layout: Layout,
         first: usize,
         max_rows: usize,
-        window: &Window,
+        _window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let Some(results) = self.quick_search.results.as_ref() else {
             return Vec::new();
         };
         let cursor = self.quick_search.cursor;
-        let scale = window.scale_factor();
         let base = (!results.root.as_os_str().is_empty()).then_some(results.root.as_path());
         let mut rows = Vec::with_capacity(max_rows);
         for row in first..(first + max_rows).min(layout.row_count()) {
@@ -1046,7 +1046,6 @@ impl Explorer {
                             cursor == Some(ix),
                             cut,
                             renaming,
-                            scale,
                             cx,
                         ));
                     }
@@ -1268,7 +1267,6 @@ fn hit_row(
     cursor: bool,
     cut: bool,
     renaming: Option<&Entity<TextInput>>,
-    scale: f32,
     cx: &mut Context<Explorer>,
 ) -> AnyElement {
     let entry = &hit.entry;
@@ -1283,13 +1281,7 @@ fn hit_row(
             .gap(theme::s_8())
             .rounded(theme::r_8())
             .bg(theme::list_selection(true))
-            .child(cells::entry_visual(
-                entry,
-                None,
-                theme::icon(),
-                theme::icon(),
-                scale,
-            ))
+            .child(cells::entry_icon(entry, theme::icon()))
             .child(div().flex_1().min_w_0().child(input.clone()))
             .into_any_element();
     }
@@ -1312,13 +1304,7 @@ fn hit_row(
             let preview = DragPreview::start(dragged, grab, cx);
             cx.new(|_| preview)
         })
-        .child(cells::entry_visual(
-            entry,
-            None,
-            theme::icon(),
-            theme::icon(),
-            scale,
-        ))
+        .child(cells::entry_icon(entry, theme::icon()))
         .child(
             div()
                 .flex_1()

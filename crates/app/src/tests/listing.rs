@@ -188,7 +188,7 @@ fn a_typed_letter_counts_once(cx: &mut TestAppContext) {
 /// typed. Typing in the list now searches, so the name being typed is the search box's.
 #[gpui::test]
 fn a_space_typed_as_a_character_opens_quick_look(cx: &mut TestAppContext) {
-    use gpui::EntityInputHandler as _;
+    use crate::explorer::TypedList as _;
     let fs = FakeFs::new();
     fs.insert_dir(
         r"C:\remote",
@@ -197,18 +197,24 @@ fn a_space_typed_as_a_character_opens_quick_look(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx, fs, Arc::default(), r"C:\remote");
     wait_until(cx, &view, "load", loaded(r"C:\remote"));
     cx.simulate_keystrokes("down");
-    let space = |cx: &mut VisualTestContext| {
+    let typed = |cx: &mut VisualTestContext, text: &str| {
         cx.update(|window, cx| {
-            view.update(cx, |v, cx| v.replace_text_in_range(None, " ", window, cx));
+            view.update(cx, |v, cx| v.commit(text, window, cx));
         });
         cx.run_until_parked();
     };
+    let space = |cx: &mut VisualTestContext| typed(cx, " ");
     // A remote desktop sends Space as the character: it is the Space key, Quick Look.
     space(cx);
     assert!(
         view.update(cx, |v, _| v.quick_look.open),
         "Quick Look opens"
     );
+    cx.simulate_keystrokes("escape");
+    assert!(!view.update(cx, |v, _| v.quick_look.open));
+    // So is the wide one that an input method makes in full-width typing (#2790).
+    typed(cx, "\u{3000}");
+    assert!(view.update(cx, |v, _| v.quick_look.open), "the wide space");
     cx.simulate_keystrokes("escape");
     assert!(!view.update(cx, |v, _| v.quick_look.open));
     // Typing a letter searches, and the box has the keys: the space it gets as a character is a
@@ -238,7 +244,7 @@ fn a_space_typed_as_a_character_opens_quick_look(cx: &mut TestAppContext) {
 /// do.
 #[gpui::test]
 fn an_input_method_selects_on_commit(cx: &mut TestAppContext) {
-    use gpui::EntityInputHandler as _;
+    use crate::explorer::TypedList as _;
     let fs = FakeFs::new();
     fs.insert_dir(
         r"C:\ime",
@@ -261,11 +267,7 @@ fn an_input_method_selects_on_commit(cx: &mut TestAppContext) {
 
     // Composing "wendang": the cursor stays, the box shows under its row.
     for typed in ["w", "wen", "wendang"] {
-        cx.update(|window, cx| {
-            view.update(cx, |v, cx| {
-                v.replace_and_mark_text_in_range(None, typed, None, window, cx);
-            });
-        });
+        view.update(cx, |v, cx| v.compose(typed, cx));
         cx.run_until_parked();
     }
     assert_eq!(
@@ -283,31 +285,9 @@ fn an_input_method_selects_on_commit(cx: &mut TestAppContext) {
     );
     assert!(shown.left() >= row.left() - gpui::px(1.) && shown.left() <= row.left() + gpui::px(1.));
 
-    // Given up (Esc in the input method): nothing typed, nothing left shown, the cursor stays.
+    // Committed: the text opens the quick search panel, and the box goes.
     cx.update(|window, cx| {
-        view.update(cx, |v, cx| {
-            v.replace_and_mark_text_in_range(None, "zhao", None, window, cx);
-            v.replace_and_mark_text_in_range(None, "", None, window, cx);
-        });
-    });
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("list-ime-composition").is_none());
-    view.update(cx, |v, _| {
-        assert!(v.query.is_empty(), "nothing was typed");
-        assert!(!v.search.mode, "and nothing is searched");
-        assert!(!v.quick_search.open, "and the panel stays closed");
-    });
-    assert_eq!(
-        view.update(cx, |v, _| selected_name(v)).as_deref(),
-        Some("alpha.txt")
-    );
-
-    // Composed again and committed: the search box takes the text, and the box goes.
-    cx.update(|window, cx| {
-        view.update(cx, |v, cx| {
-            v.replace_and_mark_text_in_range(None, "wendang", None, window, cx);
-            v.replace_text_in_range(None, "\u{6587}\u{6863}", window, cx);
-        });
+        view.update(cx, |v, cx| v.commit("\u{6587}\u{6863}", window, cx));
     });
     cx.run_until_parked();
     assert!(cx.debug_bounds("list-ime-composition").is_none());
@@ -318,6 +298,18 @@ fn an_input_method_selects_on_commit(cx: &mut TestAppContext) {
     });
     wait_until(cx, &view, "the committed text found", |v| {
         quick_hits(v) == ["\u{6587}\u{6863}.txt"]
+    });
+
+    // Given up (Esc in the input method): nothing typed, nothing left shown, the panel stays.
+    view.update(cx, |v, cx| {
+        v.compose("zhao", cx);
+        v.compose("", cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("list-ime-composition").is_none());
+    view.update(cx, |v, _| {
+        assert!(v.quick_search.open, "the panel stays open");
+        assert_eq!(v.quick_search.query, "\u{6587}\u{6863}");
     });
 }
 
@@ -414,11 +406,7 @@ fn watcher_changes_update_list_incrementally(cx: &mut TestAppContext) {
     fs.insert_dir(dir_path, vec![file("a.txt", 1), file("c.txt", 1)]);
     let (view, cx) = setup(cx, Arc::clone(&fs), Arc::default(), r"C:\w");
     wait_until(cx, &view, "load", loaded(r"C:\w"));
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while fs.watcher_count(dir_path) == 0 {
-        assert!(Instant::now() < deadline, "watcher did not start");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_watcher(&fs, dir_path);
     let reads_before = fs.read_dir_calls();
 
     fs.add_file(dir_path, "b.txt", 1);
@@ -444,11 +432,7 @@ fn lost_watch_changes_relist_the_folder(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx, Arc::clone(&fs), Arc::default(), r"C:\x");
     wait_until(cx, &view, "load", loaded(r"C:\x"));
     let watching = |fs: &FakeFs| {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while fs.watcher_count(dir_path) == 0 {
-            assert!(Instant::now() < deadline, "watcher did not start");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        wait_watcher(fs, dir_path);
     };
     watching(&fs);
     for i in 0..5000 {
@@ -473,11 +457,7 @@ fn many_changes_in_a_large_folder_merge_without_relisting(cx: &mut TestAppContex
     fs.insert_many(big, 100_000);
     let (view, cx) = setup(cx, Arc::clone(&fs), Arc::default(), r"C:\big");
     wait_until(cx, &view, "load", loaded(r"C:\big"));
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while fs.watcher_count(big) == 0 {
-        assert!(Instant::now() < deadline, "watcher did not start");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_watcher(&fs, big);
     let reads_before = fs.read_dir_calls();
     let added: Vec<String> = (0..60).map(|i| format!("a-new-{i:02}.txt")).collect();
     for name in &added {
@@ -537,11 +517,7 @@ fn failed_navigation_keeps_current_directory(cx: &mut TestAppContext) {
         );
     });
     // The watcher should restart.
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while fs.watcher_count(Path::new(r"C:\home")) == 0 {
-        assert!(Instant::now() < deadline, "watcher did not restart");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_watcher(&fs, Path::new(r"C:\home"));
 }
 
 #[gpui::test]
@@ -555,11 +531,7 @@ fn opening_files_and_loading_places_run_off_ui_thread(cx: &mut TestAppContext) {
     wait_until(cx, &view, "sidebar", |v| !v.places.is_empty());
 
     cx.simulate_keystrokes("down enter");
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while shell.opened.lock().is_empty() {
-        assert!(Instant::now() < deadline, "file was not opened");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_shell("file was not opened", || !shell.opened.lock().is_empty());
     assert_eq!(
         shell.opened.lock().as_slice(),
         [PathBuf::from(r"C:\home\readme.md")]
@@ -681,11 +653,7 @@ fn multi_select_survives_sort_and_watcher(cx: &mut TestAppContext) {
     );
 
     // Deleted items leave the selection.
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while fs.watcher_count(dir_path) == 0 {
-        assert!(Instant::now() < deadline, "watcher did not start");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_watcher(&fs, dir_path);
     fs.remove(dir_path, "a.txt");
     fs.emit_changed(dir_path, &["a.txt"]);
     wait_until(cx, &view, "update after delete", |v| names(v).len() == 3);
