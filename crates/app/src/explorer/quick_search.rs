@@ -6,9 +6,10 @@
 //! index (`GlobalSearch::search`) in parallel. The two results are merged with the folder's own
 //! hits first (`arke_core::sections`).
 //!
-//! The panel draws at most eight rows so no `uniform_list` is needed. Up and Down move its own
-//! cursor; Enter or a double click opens the hit and closes the panel; Esc or a press on the
-//! list closes it and gives the keyboard back to the list.
+//! The panel draws at most eight rows so no `uniform_list` is needed. The first hit is selected
+//! as soon as results arrive; Up and Down move its own cursor; Enter or a double click opens the
+//! hit and closes the panel; Esc or a press on the list closes it and gives the keyboard back to
+//! the list.
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -159,6 +160,20 @@ fn row_height() -> Pixels {
 /// Full path of a quick hit.
 fn quick_hit_path(root: &Path, hit: &SearchHit) -> PathBuf {
     root.join(&*hit.rel)
+}
+
+/// Where the cursor lands on a fresh list of `keys`: the remembered hit when it is still there,
+/// else the first hit so the panel always has a default selection.
+fn quick_search_cursor_for(cursor_key: Option<Arc<str>>, keys: Option<&[Entry]>) -> Option<usize> {
+    let keys = keys?;
+    if keys.is_empty() {
+        return None;
+    }
+    Some(
+        cursor_key
+            .and_then(|key| keys.iter().position(|e| e.name == key))
+            .unwrap_or(0),
+    )
 }
 
 /// Key the quick pick files `hit` under: its full path, so a merge or refresh keeps the item.
@@ -436,14 +451,6 @@ impl Explorer {
         cx.notify();
     }
 
-    /// Clears the panel's result selection, keeping the panel and its query open.
-    fn quick_search_clear_selection(&mut self, cx: &mut Context<Self>) {
-        self.quick_search.pick = QuickPick::default();
-        self.quick_search.cursor = None;
-        self.quick_search_sync_input(cx);
-        cx.notify();
-    }
-
     /// Drops hits an operation removed from the panel now, and keeps them out of later results.
     pub(super) fn quick_search_forget(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
         if !self.quick_search.open || paths.is_empty() {
@@ -460,17 +467,15 @@ impl Explorer {
             self.quick_search.results = Some(self.quick_search_without_gone(results));
         }
         let keys = self.quick_search_keys();
-        self.quick_search.cursor = match (cursor_key, keys.as_ref()) {
-            (Some(key), Some(keys)) => keys.iter().position(|e| e.name == key),
-            _ => None,
-        };
+        self.quick_search.cursor =
+            quick_search_cursor_for(cursor_key, keys.as_ref().map(|k| k.as_slice()));
         if self.quick_search.pick.picked
             && let Some(keys) = keys.as_ref()
         {
             self.quick_search.pick.selection.retain_existing(keys);
             if self.quick_search.pick.selection.is_empty() {
                 self.quick_search.pick.picked = false;
-                self.quick_search.cursor = None;
+                self.quick_search.cursor = quick_search_cursor_for(None, Some(keys.as_slice()));
             }
         }
         self.quick_search_sync_input(cx);
@@ -675,18 +680,15 @@ impl Explorer {
         let results = results.map(|results| self.quick_search_without_gone(results));
         self.quick_search.results = results;
         let keys = self.quick_search_keys();
-        self.quick_search.cursor = match (cursor_key, keys.as_ref()) {
-            (Some(key), Some(keys)) => keys.iter().position(|e| e.name == key),
-            (None, _) => None,
-            (Some(_), None) => None,
-        };
+        self.quick_search.cursor =
+            quick_search_cursor_for(cursor_key, keys.as_ref().map(|k| k.as_slice()));
         if self.quick_search.pick.picked
             && let Some(keys) = keys.as_ref()
         {
             self.quick_search.pick.selection.retain_existing(keys);
             if self.quick_search.pick.selection.is_empty() {
                 self.quick_search.pick.picked = false;
-                self.quick_search.cursor = None;
+                self.quick_search.cursor = quick_search_cursor_for(None, Some(keys.as_slice()));
             }
         }
         self.quick_search_sync_input(cx);
@@ -913,15 +915,15 @@ impl Explorer {
         self.quick_search_move(true, false, true, cx);
     }
 
+    /// Esc: closes the panel and gives the keyboard back to the list.
     pub(super) fn quick_search_clear(
         &mut self,
         _: &QuickSearchClear,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.quick_search_has_selection() {
-            self.quick_search_clear_selection(cx);
-        }
+        self.quick_search_close(cx);
+        window.focus(&self.list_focus, cx);
     }
 
     /// The hit before (`forward` false) or after the panel's cursor, selecting it as a list does.
@@ -974,8 +976,13 @@ impl Explorer {
         }
     }
 
-    /// Ctrl+Enter: opens the selected folder(s) in new tabs, or the selected file with the shell.
-    pub(super) fn quick_search_open_in_new_tab(&mut self, cx: &mut Context<Self>) {
+    /// Ctrl+Enter: opens the selected folder(s) in new tabs; a selected file opens its folder
+    /// here with the file selected.
+    pub(super) fn quick_search_open_in_new_tab(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let targets = self.menu_targets();
         if targets.is_empty() {
             return;
@@ -989,8 +996,17 @@ impl Explorer {
                 activate: true,
             }),
             [(path, false)] => {
-                self.quick_search_close(cx);
-                self.open_file(path.clone(), cx);
+                let Some(parent) = path.parent() else {
+                    return;
+                };
+                let Some(name) = path
+                    .file_name()
+                    .map(|n| Arc::from(n.to_string_lossy().into_owned()))
+                else {
+                    return;
+                };
+                self.navigate_selecting(parent.to_path_buf(), NavKind::New, Some(name), cx);
+                window.focus(&self.list_focus, cx);
             }
             _ => {}
         }

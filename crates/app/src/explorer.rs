@@ -239,6 +239,7 @@ actions!(
         QuickSearchExtendNext,
         QuickSearchCursorPrev,
         QuickSearchCursorNext,
+        /// Esc in the type-to-search panel: hides it and returns focus to the list.
         QuickSearchClear,
         /// Selects what isn't selected and deselects what is (no key by default, #879).
         InvertSelection,

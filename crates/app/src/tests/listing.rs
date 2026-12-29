@@ -2059,8 +2059,8 @@ fn the_hidden_hint_names_the_key_it_has_now(cx: &mut TestAppContext) {
     );
 }
 
-/// Typing opens the quick panel; Up/Down and Shift+Down select its hits, Ctrl+C copies them, Esc
-/// first drops the result selection and keeps the panel, and Delete deletes the selected hit
+/// Typing opens the quick panel with its first hit selected; Up/Down and Shift+Down select its
+/// hits, Ctrl+C copies them, Esc closes the panel at once, and Delete deletes the selected hit
 /// without switching the main list.
 #[gpui::test]
 fn quick_search_selects_copies_and_deletes_hits(cx: &mut TestAppContext) {
@@ -2085,10 +2085,14 @@ fn quick_search_selects_copies_and_deletes_hits(cx: &mut TestAppContext) {
     let ordered = view.update(cx, |v, _| quick_hits(v));
     let first = PathBuf::from(r"C:\quick").join(&ordered[0]);
     let second = PathBuf::from(r"C:\quick").join(&ordered[1]);
+    let third = PathBuf::from(r"C:\quick").join(&ordered[2]);
 
-    cx.simulate_keystrokes("down");
     view.update(cx, |v, _| {
-        assert_eq!(quick_selected_paths(v), [first.clone()]);
+        assert_eq!(
+            quick_selected_paths(v),
+            [first.clone()],
+            "first hit is selected by default"
+        );
         assert!(v.quick_search.open && !v.search.mode);
         assert_eq!(
             v.drag_paths(0),
@@ -2096,28 +2100,42 @@ fn quick_search_selects_copies_and_deletes_hits(cx: &mut TestAppContext) {
             "dragging the selected hit"
         );
     });
+    cx.simulate_keystrokes("down");
+    view.update(cx, |v, _| {
+        assert_eq!(quick_selected_paths(v), [second.clone()]);
+    });
     cx.simulate_keystrokes("shift-down");
     view.update(cx, |v, _| {
-        assert_eq!(quick_selected_paths(v), [first.clone(), second.clone()]);
+        assert_eq!(quick_selected_paths(v), [second.clone(), third.clone()]);
     });
 
     cx.simulate_keystrokes("ctrl-c");
     wait_until(cx, &view, "files copied", |_| {
         shell
             .clipboard()
-            .is_some_and(|files| files.paths == [first.clone(), second.clone()])
+            .is_some_and(|files| files.paths == [second.clone(), third.clone()])
     });
 
-    // Esc drops the result selection only; the panel and its query stay.
+    // Esc closes the panel at once and drops its query and selection.
     cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
     view.update(cx, |v, _| {
-        assert!(v.quick_search.open, "Esc keeps the panel");
-        assert!(quick_selected_paths(v).is_empty(), "selection cleared");
-        assert_eq!(v.quick_search.query, "txt");
+        assert!(!v.quick_search.open, "Esc closes the panel");
+        assert!(v.quick_search.query.is_empty(), "and clears its box");
+        assert!(quick_selected_paths(v).is_empty(), "and clears its hits");
     });
 
-    // Select the first hit and delete it; the main list stays the folder.
-    cx.simulate_keystrokes("down delete");
+    // Type again: the first hit is selected by default, and Delete deletes it.
+    cx.simulate_input("txt");
+    wait_until(cx, &view, "three hits again", |v| quick_hits(v).len() == 3);
+    view.update(cx, |v, _| {
+        assert_eq!(
+            quick_selected_paths(v),
+            [first.clone()],
+            "first hit selected again"
+        );
+    });
+    cx.simulate_keystrokes("delete");
     wait_until(cx, &view, "delete runs", |_| !shell.ops().is_empty());
     assert_eq!(
         shell.ops(),
@@ -2133,8 +2151,8 @@ fn quick_search_selects_copies_and_deletes_hits(cx: &mut TestAppContext) {
     });
 }
 
-/// Shift+F10 opens the selected hit's menu; without a selected hit it does nothing. The menu's
-/// rename command opens the inline rename box.
+/// The first hit is selected by default, so Shift+F10 opens its menu and F2 its inline rename
+/// box.
 #[gpui::test]
 fn quick_search_opens_menu_and_rename_for_selected_hits(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
@@ -2150,16 +2168,8 @@ fn quick_search_opens_menu_and_rename_for_selected_hits(cx: &mut TestAppContext)
     cx.simulate_input("txt");
     wait_until(cx, &view, "two hits", |v| quick_hits(v).len() == 2);
     cx.simulate_keystrokes("shift-f10");
-    assert!(
-        view.update(cx, |v, _| v.context_menu.open.is_none()),
-        "no selected hit, no menu"
-    );
-    cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
-
-    cx.simulate_keystrokes("down shift-f10");
     let labels = view.update(cx, |v, _| v.context_menu.open.as_ref().map(|m| m.labels()));
-    let labels = labels.expect("menu opens on the selected hit");
+    let labels = labels.expect("menu opens on the default selected hit");
     let all = labels.join(" ");
     assert!(all.contains(&*t!("menu.copy")), "{labels:?}");
     assert!(all.contains(&*t!("menu.delete")), "{labels:?}");
@@ -2168,6 +2178,9 @@ fn quick_search_opens_menu_and_rename_for_selected_hits(cx: &mut TestAppContext)
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     view.update(cx, |v, _| assert!(v.context_menu.open.is_none()));
+    view.update(cx, |v, _| {
+        assert!(v.quick_search.open, "the panel stays open")
+    });
 
     cx.simulate_keystrokes("f2");
     view.update(cx, |v, _| {
@@ -2207,26 +2220,18 @@ fn quick_search_right_click_needs_selected_row(cx: &mut TestAppContext) {
         click_count: 1,
         first_mouse: false,
     };
-    cx.update(|window, cx| {
-        view.update(cx, |v, cx| {
-            v.quick_search_right_press_for_test(0, &event(), window, cx);
-        });
-    });
-    view.update(cx, |v, _| {
-        assert!(v.context_menu.open.is_none(), "unselected row: no menu");
-        assert!(quick_selected_paths(v).is_empty());
-    });
-
-    cx.simulate_keystrokes("down");
-    let first = view.update(cx, |v, _| quick_selected_paths(v));
+    // Row 1 is not selected, even though row 0 is by default.
     cx.update(|window, cx| {
         view.update(cx, |v, cx| {
             v.quick_search_right_press_for_test(1, &event(), window, cx);
         });
     });
     view.update(cx, |v, _| {
-        assert!(v.context_menu.open.is_none(), "still no menu on row 1");
-        assert_eq!(quick_selected_paths(v), first);
+        assert!(v.context_menu.open.is_none(), "unselected row: no menu");
+        assert_eq!(
+            quick_selected_paths(v),
+            [PathBuf::from(r"C:\quickright").join(&quick_hits(v)[0])]
+        );
     });
 
     cx.update(|window, cx| {
@@ -2236,5 +2241,62 @@ fn quick_search_right_click_needs_selected_row(cx: &mut TestAppContext) {
     });
     view.update(cx, |v, _| {
         assert!(v.context_menu.open.is_some(), "selected row opens the menu");
+    });
+}
+
+/// Typing selects the first hit by default. Ctrl+Enter on a file goes to its folder with the file
+/// selected, while a folder hit still opens in a new tab.
+#[gpui::test]
+fn quick_search_default_selection_and_ctrl_enter(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    let sub = Path::new(r"C:\jump").join("sub");
+    fs.insert_dir(r"C:\jump", vec![dir("sub"), file("alpha.txt", 1)]);
+    fs.insert_dir(&sub, vec![file("inner.txt", 1)]);
+    let shell = Arc::new(FakeShell::default());
+    apply_to_fake_fs(&fs, &shell);
+    let (ws, cx) = setup_workspace_with(cx, fs.clone(), Arc::clone(&shell), r"C:\jump");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\jump"));
+    wait_watcher(&fs, Path::new(r"C:\jump"));
+
+    cx.simulate_input("inner");
+    wait_until(cx, &view, "the file hit", |v| {
+        quick_selected_paths(v) == [sub.join("inner.txt")]
+    });
+    view.update(cx, |v, _| {
+        assert_eq!(
+            quick_selected_paths(v),
+            [sub.join("inner.txt")],
+            "first hit selected by default"
+        );
+    });
+    cx.simulate_keystrokes("ctrl-enter");
+    wait_until(cx, &view, "jump to its folder", |v| {
+        v.current_path() == Some(sub.as_path())
+            && v.model.as_ref().is_some_and(|m| m.complete)
+            && selected_name(v).as_deref() == Some("inner.txt")
+    });
+    view.update(cx, |v, _| {
+        assert!(!v.quick_search.open, "the panel closed");
+        assert!(
+            shell.ops().is_empty(),
+            "the file was not opened with the shell"
+        );
+    });
+
+    cx.simulate_keystrokes("backspace");
+    wait_until(cx, &view, "back to C:\\jump", loaded(r"C:\jump"));
+    cx.simulate_input("sub");
+    wait_until(cx, &view, "the folder hit", |v| {
+        quick_selected_paths(v) == [sub.clone()]
+    });
+    cx.simulate_keystrokes("ctrl-enter");
+    cx.run_until_parked();
+    ws.update(cx, |ws, cx| {
+        assert_eq!(
+            tab_paths(ws, cx),
+            [Some(PathBuf::from(r"C:\jump")), Some(sub)]
+        );
+        assert_eq!(ws.active, 1, "the folder's tab is in front");
     });
 }

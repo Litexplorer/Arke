@@ -707,11 +707,11 @@ impl Explorer {
     pub(super) fn open_in_new_tab(
         &mut self,
         _: &OpenInNewTab,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.action_source() == super::ops::ActionSource::QuickSearch {
-            self.quick_search_open_in_new_tab(cx);
+            self.quick_search_open_in_new_tab(window, cx);
             return;
         }
         let targets = self.menu_targets();
